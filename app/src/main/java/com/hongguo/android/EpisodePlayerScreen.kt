@@ -200,6 +200,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     var synchronizing by remember { mutableStateOf<Int?>(null) }
     var showEpisodes by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showSpeed by rememberSaveable(detail.id) { mutableStateOf(false) }
+    var showQuality by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showFavorites by rememberSaveable(detail.id) { mutableStateOf(false) }
     // Full screen: the drama's details beside the title instead of leaving the player for its page.
     var showInfo by rememberSaveable(detail.id) { mutableStateOf(false) }
@@ -245,7 +246,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         pager.settledPage == selected && synchronizing == null && it.episodeId == detail.episodes[selected].id
     }
     // A temporary drag disables the owner without discarding this request's pause/resume intent.
-    val sheetOpen = showEpisodes || showSpeed || showFavorites || showInfo || showDanmaku
+    val sheetOpen = showEpisodes || showSpeed || showQuality || showFavorites || showInfo || showDanmaku
     val temporaryDoubleSpeed = doubleSpeedHeld && activeVideo != null && !sheetOpen
     val holdSpeed = maxOf(2f, state.playbackSpeed)
     val playback = rememberVideoPlayback(state.video, state.resumePositionMs, model, enabled = activeVideo != null,
@@ -357,6 +358,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     // Where the player and its 倍速 button sit on screen, so the speed list opens right above the button.
     var playerOrigin by remember { mutableStateOf(Offset.Zero) }
     var speedAnchor by remember { mutableStateOf<Rect?>(null) }
+    var qualityAnchor by remember { mutableStateOf<Rect?>(null) }
 
     Box(Modifier.fillMaxSize().background(Color.Black).semantics { testTagsAsResourceId = true }
         .onGloballyPositioned { playerOrigin = it.positionInRoot() }
@@ -581,6 +583,13 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 Spacer(Modifier.weight(1f))
                 DanmakuControl(enabled = state.danmaku.enabled, onToggle = { model.setDanmakuEnabled(!state.danmaku.enabled) },
                     onSettings = { showDanmaku = true })
+                TextButton(onClick = { showQuality = true },
+                    modifier = Modifier.testTag("player_quality")
+                        .onGloballyPositioned { qualityAnchor = it.boundsInRoot() }
+                        .semantics { contentDescription = "清晰度，当前${state.playbackQuality.ifEmpty { "自动" }}" }) {
+                    Text("画质 ${state.playbackQuality.ifEmpty { "自动" }}",
+                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
                 TextButton(onClick = { showSpeed = !showSpeed }, modifier = Modifier.testTag("player_speed")
                     .onGloballyPositioned { speedAnchor = it.boundsInRoot() }
                     .semantics { contentDescription = "播放速度，当前${playbackSpeedLabel(state.playbackSpeed)}" }) {
@@ -598,8 +607,21 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
 
         // The speed list hangs off the 倍速 button, so it shows only while the controls do.
         val anchor = speedAnchor
-        if (showSpeed && !chromeHidden && anchor != null) PlaybackSpeedPicker(state.playbackSpeed, anchor, playerOrigin,
+        if (showSpeed && !chromeHidden && anchor != null) PlaybackOptionPicker(
+            state.playbackSpeed, PlaybackSpeeds.asReversed(), anchor, playerOrigin,
+            tag = "player_speed", optionName = "倍速", label = ::playbackSpeedLabel,
             onSelect = { model.setPlaybackSpeed(it); showSpeed = false }, onDismiss = { showSpeed = false })
+
+        val qAnchor = qualityAnchor
+        if (showQuality && !chromeHidden && qAnchor != null) PlaybackOptionPicker(
+            state.playbackQuality, PlaybackQualities, qAnchor, playerOrigin,
+            tag = "player_quality", optionName = "清晰度", label = { it.ifEmpty { "自动" } },
+            onSelect = { quality ->
+                val player = playback.player.takeIf { activeVideo != null }
+                model.setPlaybackQuality(quality, player?.currentPosition ?: -1L,
+                    player?.playWhenReady ?: state.resumePlayWhenReady)
+                showQuality = false
+            }, onDismiss = { showQuality = false })
 
         PlayerSidePanel(visible = landscape && showEpisodes, onDismiss = { showEpisodes = false }, tag = "player_episode_panel") {
             EpisodeChooser(detail, selected, Modifier.weight(1f)) { index ->
