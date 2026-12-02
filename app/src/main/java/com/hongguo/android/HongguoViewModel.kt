@@ -123,7 +123,6 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private val preferences = application.getSharedPreferences(ThemePreferences.FILE, 0)
     private val mutableState = MutableStateFlow(HongguoUiState(query = preferences.getString("last_query", "").orEmpty(),
         autoPlayNext = preferences.getBoolean("auto_play_next", true), preloadNext = preferences.getBoolean("preload_next", true),
-        autoPictureInPicture = preferences.getBoolean("auto_picture_in_picture", false),
         playbackQuality = preferences.getString("playback_quality", "").orEmpty().takeIf { it in PlaybackQualities } ?: "",
         playbackSpeed = runCatching { preferences.getFloat("playback_speed", 1f) }.getOrDefault(1f)
             .takeIf { it in PlaybackSpeeds } ?: 1f,
@@ -831,7 +830,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 mutableState.update { it.copy(preparing = false, preparationStage = "", playbackStatus = "返回后继续播放") }
             }
         } else if (resumePreparationOnForeground && state.value.playerOpen && state.value.video == null) {
-            playEpisode(state.value.episodePosition, resumeOverrideMs = state.value.resumePositionMs, playWhenReady = state.value.resumePlayWhenReady)
+            playEpisode(state.value.episodePosition, resumeOverrideMs = state.value.resumePositionMs)
         } else if (state.value.firstFrameRendered) prefetchNext()
     }
 
