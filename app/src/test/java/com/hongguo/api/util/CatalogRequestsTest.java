@@ -34,7 +34,10 @@ public class CatalogRequestsTest {
 
     private static void assertDetail(Http.Req request, String ids) {
         assertEquals("POST", request.method);
-        assertEquals("/novel/player/multi_video_detail/v1", URI.create(request.url).getPath());
+        String path = URI.create(request.url).getPath();
+        assertTrue("unexpected catalogue path: " + path,
+                "/novel/player/multi_video_detail/v1".equals(path)
+                        || "/novel/player/multi_video_detail/preload/v1".equals(path));
         Map<String, Object> body = Json.parseObject(new String(request.body, StandardCharsets.UTF_8));
         assertEquals(ids, body.get("series_id"));
         assertEquals("preload", body.get("dr_scene"));
@@ -58,7 +61,7 @@ public class CatalogRequestsTest {
         assertEquals(2, calls.get());
     }
 
-    @Test public void emptyDetailStopsAfterThreeAttemptsWithoutUsingWebsitePreviews() {
+    @Test public void emptyDetailFallsBackToLegacyEndpointWithoutWebsitePreviews() {
         AtomicInteger calls = new AtomicInteger();
         Http.transportForTest = request -> {
             assertDetail(request, "81002");
@@ -66,7 +69,8 @@ public class CatalogRequestsTest {
             return json("{\"code\":0,\"data\":{}}");
         };
         assertThrows(Safeguards.UpstreamResponseError.class, () -> Client.getEpisodes("81002"));
-        assertEquals(3, calls.get());
+        // 新接口 3 次（服务端可能偶发漏返回）+ 旧接口 1 次兜底，不触碰网页预览。
+        assertEquals(4, calls.get());
     }
 
     @Test public void batchUsesTheSameEndpointAndPopulatesSingleSeriesCache() throws Exception {

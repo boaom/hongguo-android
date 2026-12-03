@@ -463,6 +463,8 @@ public final class Client {
     }
 
     private static final String DETAIL_PATH = "/novel/player/multi_video_detail/v1";
+    /** 0.8.7 之前的分集接口。服务端对新接口偶发返回空体时用它兜底。 */
+    private static final String LEGACY_DETAIL_PATH = "/novel/player/multi_video_detail/preload/v1";
 
     /** 剧集详情请求体（image_shrink 为抓包中的固定值）。 */
     private static final String IMAGE_SHRINK = "W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1hZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjU0LCJzaHJpbmtfdHlwZSI6NH1d";
@@ -757,14 +759,36 @@ public final class Client {
         Map<String, Object> cached = Json.optObj(Safeguards.cacheGet(cacheKey));
         if (cached != null && !Json.optArr(cached.get("episodes")).isEmpty()) return cached;
         // A successful catalogue response can temporarily omit the series. Retry only that case.
+        Exception lastError = null;
         for (int attempt = 0; attempt < 3; attempt++) {
             if (attempt > 0) Safeguards.sleep(400);
-            Map<String, Object> response = api("POST", DETAIL_PATH, episodesBody(sid), null, 2, true);
-            Map<String, Object> result = parseEpisodeResponse(sid, response);
-            if (Json.optArr(result.get("episodes")).isEmpty()) continue;
-            Safeguards.cacheSet(cacheKey, result, 21600);
-            return result;
+            try {
+                Map<String, Object> response = api("POST", DETAIL_PATH, episodesBody(sid), null, 2, true);
+                Map<String, Object> result = parseEpisodeResponse(sid, response);
+                if (Json.optArr(result.get("episodes")).isEmpty()) continue;
+                Safeguards.cacheSet(cacheKey, result, 21600);
+                return result;
+            } catch (Exception error) {
+                if (Thread.currentThread().isInterrupted()) throw error;
+                // 传输层/空响应失败：同一接口重试无意义，交给旧接口兜底。
+                lastError = error;
+                break;
+            }
         }
+        // 旧接口兜底：0.8.7 起服务端对新接口的返回并不稳定（HTTP 200 空体）。
+        try {
+            Map<String, Object> response = api("POST", LEGACY_DETAIL_PATH, episodesBody(sid), null, 2, true);
+            Map<String, Object> result = parseEpisodeResponse(sid, response);
+            if (!Json.optArr(result.get("episodes")).isEmpty()) {
+                Safeguards.cacheSet(cacheKey, result, 21600);
+                Log.warn("分集新接口未返回数据，已回落旧接口 path=" + LEGACY_DETAIL_PATH);
+                return result;
+            }
+        } catch (Exception error) {
+            if (Thread.currentThread().isInterrupted()) throw error;
+            if (lastError == null) lastError = error;
+        }
+        if (lastError != null) throw lastError;
         throw new Safeguards.UpstreamResponseError("App 未返回剧集列表");
     }
 
