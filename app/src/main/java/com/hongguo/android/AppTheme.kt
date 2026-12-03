@@ -326,6 +326,11 @@ internal fun AppThemeStyle.palette(dark: Boolean = this == AppThemeStyle.IMMERSI
     AppThemeStyle.RAIL -> if (dark) RailDarkPalette else RailPalette
 }
 
+// Default is WarmPalette, used only if read outside HongguoTheme (e.g. a screen that
+// forgot to wrap itself, or a @Preview with applyToWindow off). That read never fails or
+// warns — it silently renders Warm colors even when the device's actual active style is
+// a different theme (e.g. Immersive). Always consume palette-derived colors (Orange, Ink,
+// Muted, etc. below) from inside a HongguoTheme { ... } composition.
 internal val LocalHongguoPalette = staticCompositionLocalOf { WarmPalette }
 
 // Named colors used across the screens. They follow the active theme.
