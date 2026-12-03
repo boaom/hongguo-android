@@ -129,8 +129,16 @@ internal fun MyScreen(
             PlaybillMine(state, model, updateState, updateModel, accountName, accountStatus, accountAvatar, onAccount, openSettings)
             return
         }
-        AppThemeStyle.RAIL, AppThemeStyle.INK -> {
+        AppThemeStyle.RAIL -> {
             RailMine(
+                state = state, model = model, updateState = updateState, updateModel = updateModel,
+                accountName = accountName, accountStatus = accountStatus, accountAvatar = accountAvatar,
+                onAccount = onAccount, openSettings = openSettings,
+            )
+            return
+        }
+        AppThemeStyle.INK -> {
+            InkMine(
                 state = state, model = model, updateState = updateState, updateModel = updateModel,
                 accountName = accountName, accountStatus = accountStatus, accountAvatar = accountAvatar,
                 onAccount = onAccount, openSettings = openSettings,
@@ -1706,8 +1714,23 @@ private fun ThemePreview(style: AppThemeStyle, dark: Boolean?) {
                 }
                 PreviewNav(p)
             }
-            // 集刻度预览：刻度尺 + 中性底（墨青同款版面，换色）
-            AppThemeStyle.RAIL, AppThemeStyle.INK -> Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // 墨青预览：顶部大图卡（渐变蒙层）+ 双列封面
+            AppThemeStyle.INK -> Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 10f).clip(RoundedCornerShape(4.dp)).background(p.cream)) {
+                    Box(Modifier.matchParentSize().background(
+                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .62f)))))
+                    Box(Modifier.align(Alignment.BottomStart).padding(4.dp).width(34.dp).height(4.dp)
+                        .clip(CircleShape).background(Color.White))
+                }
+                Row(Modifier.fillMaxWidth().height(26.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(p.accent))
+                    Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(PreviewTones[4]))
+                }
+                Spacer(Modifier.weight(1f))
+                PreviewNav(p)
+            }
+            // 集刻度预览：刻度尺 + 中性底
+            AppThemeStyle.RAIL -> Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.fillMaxWidth().height(7.dp).clip(CircleShape).background(p.card))
                 Box(Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(4.dp)).background(PreviewTones[3]))
                 Row(Modifier.fillMaxWidth().height(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
