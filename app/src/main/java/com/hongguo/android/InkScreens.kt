@@ -70,7 +70,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hongguo.account.AccountSection
+import com.hongguo.account.AccountSessionStatus
+import com.hongguo.account.AccountState
 import com.hongguo.account.AccountViewModel
+import java.util.Locale
 import com.hongguo.account.protocol.RankBoard
 import com.hongguo.account.protocol.RankEntry
 
@@ -905,7 +910,7 @@ fun InkLibrary(state: HongguoUiState, model: HongguoViewModel, accountModel: Acc
                     }
                 }
                 Box(Modifier.fillMaxSize().weight(1f)) {
-                    CloudLibraryContent(accountModel, model::openLibrary) { model.selectTab(AppTab.ACCOUNT) }
+                    InkCloudLibrary(accountModel, model::openLibrary) { model.selectTab(AppTab.ACCOUNT) }
                 }
             }
             return@InkSurface
@@ -1191,5 +1196,334 @@ private fun InkMenuRow(
             Text(subtitle, Modifier.padding(top = 2.dp), color = p.muted, fontSize = 11.5.sp)
         }
         Icon(Icons.Outlined.ChevronRight, null, tint = p.muted, modifier = Modifier.size(17.dp))
+    }
+}
+
+// ---------------------------------------------------------------- Cloud library (墨青)
+
+private fun inkPosition(positionMs: Long): String {
+    val seconds = positionMs.coerceAtLeast(0) / 1000
+    return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
+}
+
+/**
+ * 墨青云片单：全宽大图单列。每张卡是 16:9 封面 + 渐变蒙层 + 浮层标题，
+ * 历史条目在卡底带一条进度，预约条目用角标区分已上线/待上线。
+ */
+@Composable
+internal fun InkCloudLibrary(
+    accountModel: AccountViewModel,
+    onOpenLibrary: (LibraryEntry) -> Unit,
+    onSignIn: () -> Unit,
+) {
+    val p = LocalHongguoPalette.current
+    val state by accountModel.state.collectAsStateWithLifecycle()
+    val owner = accountModel.ownerKey
+    LaunchedEffect(owner, state.sessionStatus) {
+        if (owner != null && state.sessionStatus == AccountSessionStatus.LOGGED_IN && !state.busy) accountModel.refresh()
+    }
+    var removeTarget by remember(owner, state.sessionStatus) { mutableStateOf<LibraryEntry?>(null) }
+
+    val entries = when (state.selectedSection) {
+        AccountSection.HISTORY -> state.history
+        AccountSection.FAVORITES -> state.favorites
+        AccountSection.LIKES -> state.likes
+        AccountSection.RESERVATIONS -> state.reservations
+    }
+    val error = when (state.selectedSection) {
+        AccountSection.HISTORY -> state.historyError
+        AccountSection.FAVORITES -> state.favoritesError
+        AccountSection.LIKES -> state.likesError
+        AccountSection.RESERVATIONS -> state.reservationsError
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().testTag("ink_cloud_library"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp).plusNavClearance(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        state.message?.let { message ->
+            item { AccountNotice(message, "知道了", accountModel::consumeMessage, tag = "ink_cloud_message") }
+        }
+
+        if (state.sessionStatus != AccountSessionStatus.LOGGED_IN || state.profile == null) {
+            item { InkCloudGate(state, onSignIn) }
+        } else {
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            state.profile?.nickname?.ifBlank { "红果账号" }.orEmpty(),
+                            color = p.ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        accountStatsLine(state)?.let {
+                            Text(
+                                it,
+                                Modifier.padding(top = 2.dp),
+                                color = p.muted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Text(
+                        if (state.busy) "同步中" else "刷新",
+                        Modifier.clip(RoundedCornerShape(9.dp)).background(p.cream)
+                            .clickable(enabled = !state.busy) { accountModel.refresh() }
+                            .testTag("ink_cloud_refresh")
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        color = if (state.busy) p.muted else p.accentText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
+            item {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    listOf(
+                        Triple(AccountSection.HISTORY, "历史", state.history.size),
+                        Triple(AccountSection.FAVORITES, "收藏", state.favorites.size),
+                        Triple(AccountSection.LIKES, "点赞", state.likes.size),
+                        Triple(AccountSection.RESERVATIONS, "预约", state.reservations.size),
+                    ).forEach { (section, label, count) ->
+                        val active = state.selectedSection == section
+                        Column(
+                            Modifier.clip(RoundedCornerShape(6.dp))
+                                .clickable { accountModel.selectSection(section) }
+                                .testTag("ink_cloud_section_${section.name.lowercase(Locale.ROOT)}"),
+                        ) {
+                            Text(
+                                if (count > 0) "$label $count" else label,
+                                color = if (active) p.ink else p.muted,
+                                fontSize = 14.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            Box(
+                                Modifier.padding(top = 5.dp).width(24.dp).height(2.dp)
+                                    .background(if (active) p.accent else Color.Transparent),
+                            )
+                        }
+                    }
+                }
+            }
+
+            error?.let { message ->
+                item { InkErrorLine(message, accountModel::refresh) }
+            }
+
+            if (entries.isEmpty() && error == null) {
+                item {
+                    InkEmptyLine(
+                        if (state.busy) "正在读取账号片单…" else when (state.selectedSection) {
+                            AccountSection.HISTORY -> "暂时没有读取到观看记录"
+                            AccountSection.FAVORITES -> "暂时没有读取到收藏作品"
+                            AccountSection.LIKES -> "暂时没有读取到点赞作品"
+                            AccountSection.RESERVATIONS -> "暂时没有读取到预约作品"
+                        },
+                        "下拉刷新，或在账号管理里重新连接",
+                    )
+                }
+            }
+
+            items(entries, key = { state.selectedSection.name + ":" + it.card.id }) { entry ->
+                val section = state.selectedSection
+                val online = entry.card.id in state.reservationOnlineIds
+                val canOpen = section != AccountSection.RESERVATIONS || online
+                val releaseText = state.reservationReleaseTexts[entry.card.id].orEmpty()
+                val progress = if (section == AccountSection.HISTORY && entry.card.episodeCount > 0) {
+                    (entry.episodeIndex.toFloat() / entry.card.episodeCount).coerceIn(0f, 1f)
+                } else null
+                InkCloudCard(
+                    entry = entry,
+                    section = section,
+                    canOpen = canOpen,
+                    badge = when (section) {
+                        AccountSection.HISTORY -> if (entry.episodeIndex > 0) "第 ${entry.episodeIndex} 集" else ""
+                        AccountSection.RESERVATIONS -> if (online) "已上线" else "待上线"
+                        AccountSection.FAVORITES -> if (entry.card.id in state.favoriteUncertainIds) "待核对" else ""
+                        AccountSection.LIKES -> ""
+                    },
+                    subline = when (section) {
+                        AccountSection.HISTORY ->
+                            "看到 ${inkPosition(entry.positionMs)} · 共 ${entry.card.episodeCount} 集"
+                        AccountSection.FAVORITES, AccountSection.LIKES ->
+                            if (entry.card.episodeCount > 0) "全 ${entry.card.episodeCount} 集" else "查看剧集"
+                        AccountSection.RESERVATIONS ->
+                            if (online) "已上线，可直接播放"
+                            else releaseLabel(releaseText, entry.updatedAt).ifEmpty { "上线时间暂未公布" }
+                    },
+                    progress = progress,
+                    busy = entry.card.id in state.favoriteBusyIds,
+                    uncertain = entry.card.id in state.favoriteUncertainIds,
+                    onOpen = { onOpenLibrary(entry) },
+                    onRemove = { removeTarget = entry },
+                    onResolve = { accountModel.resolveFavorite(entry.card.id) },
+                )
+            }
+
+            item {
+                Text(
+                    "历史每次读取最近 50 条；预约按上线状态各读取 20 条。收藏与历史各缓存最多 200 部，与本机片单分别保存。",
+                    color = p.muted,
+                    fontSize = 11.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                )
+            }
+        }
+    }
+
+    AccountConfirmationDialogs(false, {}, {}, removeTarget, { removeTarget = null }, { entry ->
+        removeTarget = null
+        accountModel.setFavorite(entry.card, false, owner)
+    })
+}
+
+/** 未连接账号时的大卡：沿用账号卡的渐变与描边，不额外画一套空态。 */
+@Composable
+private fun InkCloudGate(state: AccountState, onSignIn: () -> Unit) {
+    val p = LocalHongguoPalette.current
+    val title = when (state.sessionStatus) {
+        AccountSessionStatus.WEBSITE_ONLY -> "官网已登录，云片单待连接"
+        AccountSessionStatus.NEEDS_VERIFICATION -> "账号需要重新验证"
+        AccountSessionStatus.RESTORING -> "正在确认已保存账号"
+        else -> "连接红果账号，查看云片单"
+    }
+    val body = when (state.sessionStatus) {
+        AccountSessionStatus.WEBSITE_ONLY -> "官网登录已安全保存在本机，连接账号后可查看收藏、历史与预约。"
+        AccountSessionStatus.NEEDS_VERIFICATION -> "已保留账号和上次读取的片单，验证完成后可继续使用。"
+        AccountSessionStatus.RESTORING -> "确认完成后，会显示账号收藏、观看历史与预约。"
+        else -> "本机记录单独保留，登录不会上传本机旧记录。"
+    }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(Brush.linearGradient(listOf(p.accountCardStart, p.accountCardEnd)))
+            .border(1.dp, p.accountCardBorder, RoundedCornerShape(20.dp))
+            .padding(22.dp).testTag("ink_cloud_gate"),
+    ) {
+        Text(title, color = p.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(body, Modifier.padding(top = 8.dp), color = p.muted, fontSize = 13.sp, lineHeight = 20.sp)
+        when {
+            state.sessionStatus == AccountSessionStatus.RESTORING ->
+                CircularProgressIndicator(
+                    Modifier.padding(top = 16.dp).size(20.dp),
+                    color = p.accent,
+                    strokeWidth = 2.dp,
+                )
+            else -> InkPrimaryButton(
+                if (state.sessionStatus == AccountSessionStatus.SIGNED_OUT) "登录红果账号" else "打开账号管理",
+                Modifier.padding(top = 16.dp),
+            ) { onSignIn() }
+        }
+    }
+}
+
+/** 全宽单列的大图卡：16:9 封面 + 蒙层 + 浮层标题；收藏区在卡下带一行操作。 */
+@Composable
+private fun InkCloudCard(
+    entry: LibraryEntry,
+    section: AccountSection,
+    canOpen: Boolean,
+    badge: String,
+    subline: String,
+    progress: Float?,
+    busy: Boolean,
+    uncertain: Boolean,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+    onResolve: () -> Unit,
+) {
+    val p = LocalHongguoPalette.current
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))
+                .background(p.cream)
+                .clickable(enabled = canOpen, onClick = onOpen)
+                .testTag("ink_cloud_card_${entry.card.id}"),
+        ) {
+            if (entry.card.cover.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current).data(entry.card.cover).crossfade(true).build(),
+                    contentDescription = entry.card.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            Box(Modifier.matchParentSize().background(p.coverScrim()))
+            if (badge.isNotEmpty()) {
+                Text(
+                    badge,
+                    Modifier.align(Alignment.TopStart).padding(12.dp)
+                        .clip(RoundedCornerShape(8.dp)).background(p.accent.copy(alpha = .92f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    color = p.onAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(14.dp)) {
+                Text(
+                    entry.card.title,
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subline.isNotEmpty()) {
+                    Text(
+                        subline,
+                        Modifier.padding(top = 4.dp),
+                        color = Color.White.copy(alpha = .82f),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (progress != null) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                        .background(Color.White.copy(alpha = .25f)),
+                ) {
+                    Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(p.accent))
+                }
+            }
+        }
+        if (section == AccountSection.FAVORITES) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                when {
+                    busy -> Text("处理中", color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
+                    uncertain -> Text(
+                        "核对状态",
+                        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onResolve)
+                            .testTag("ink_cloud_resolve_${entry.card.id}")
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        color = p.accentText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    else -> Text(
+                        "取消收藏",
+                        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onRemove)
+                            .testTag("ink_cloud_remove_${entry.card.id}")
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        color = p.muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
     }
 }
