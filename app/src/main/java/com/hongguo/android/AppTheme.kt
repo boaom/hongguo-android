@@ -431,29 +431,41 @@ internal fun HongguoTheme(style: AppThemeStyle = AppThemeStyle.WARM, dark: Boole
     }
 }
 
-private fun HongguoPalette.colorScheme(): ColorScheme = if (isDark) darkColorScheme(
-    primary = accent, onPrimary = onAccent,
-    primaryContainer = softAccent, onPrimaryContainer = accentText,
-    secondary = accent, onSecondary = onAccent,
-    secondaryContainer = softAccent, onSecondaryContainer = accentText,
-    background = canvas, onBackground = ink,
-    surface = canvas, onSurface = ink, onSurfaceVariant = muted,
-    surfaceVariant = cream, outline = line, outlineVariant = line,
-    surfaceContainer = card, surfaceContainerLow = canvas,
-    surfaceContainerHigh = card, surfaceContainerHighest = cream,
-    surfaceTint = Color.Transparent,
-) else lightColorScheme(
-    primary = accent, onPrimary = onAccent,
-    primaryContainer = softAccent, onPrimaryContainer = accentText,
-    secondary = accent, onSecondary = onAccent,
-    secondaryContainer = softAccent, onSecondaryContainer = accentText,
-    background = canvas, onBackground = ink,
-    surface = canvas, onSurface = ink, onSurfaceVariant = muted,
-    surfaceVariant = cream, outline = line, outlineVariant = line,
-    surfaceContainer = card, surfaceContainerLow = canvas,
-    surfaceContainerHigh = card, surfaceContainerHighest = cream,
-    surfaceTint = Color.Transparent,
-)
+private fun HongguoPalette.colorScheme(): ColorScheme {
+    val primary = accent; val onPrimary = onAccent
+    val primaryContainer = softAccent; val onPrimaryContainer = accentText
+    val secondary = accent; val onSecondary = onAccent
+    val secondaryContainer = softAccent; val onSecondaryContainer = accentText
+    val backgroundColor = canvas; val onBackground = ink
+    val surfaceColor = canvas; val onSurface = ink; val onSurfaceVariant = muted
+    val surfaceVariant = cream; val outline = line; val outlineVariant = line
+    val surfaceContainer = card; val surfaceContainerLow = canvas
+    val surfaceContainerHigh = card; val surfaceContainerHighest = cream
+    val surfaceTint = Color.Transparent
+    return if (isDark) darkColorScheme(
+        primary = primary, onPrimary = onPrimary,
+        primaryContainer = primaryContainer, onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary, onSecondary = onSecondary,
+        secondaryContainer = secondaryContainer, onSecondaryContainer = onSecondaryContainer,
+        background = backgroundColor, onBackground = onBackground,
+        surface = surfaceColor, onSurface = onSurface, onSurfaceVariant = onSurfaceVariant,
+        surfaceVariant = surfaceVariant, outline = outline, outlineVariant = outlineVariant,
+        surfaceContainer = surfaceContainer, surfaceContainerLow = surfaceContainerLow,
+        surfaceContainerHigh = surfaceContainerHigh, surfaceContainerHighest = surfaceContainerHighest,
+        surfaceTint = surfaceTint,
+    ) else lightColorScheme(
+        primary = primary, onPrimary = onPrimary,
+        primaryContainer = primaryContainer, onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary, onSecondary = onSecondary,
+        secondaryContainer = secondaryContainer, onSecondaryContainer = onSecondaryContainer,
+        background = backgroundColor, onBackground = onBackground,
+        surface = surfaceColor, onSurface = onSurface, onSurfaceVariant = onSurfaceVariant,
+        surfaceVariant = surfaceVariant, outline = outline, outlineVariant = outlineVariant,
+        surfaceContainer = surfaceContainer, surfaceContainerLow = surfaceContainerLow,
+        surfaceContainerHigh = surfaceContainerHigh, surfaceContainerHighest = surfaceContainerHighest,
+        surfaceTint = surfaceTint,
+    )
+}
 
 private fun nativeStyle(fontFamily: FontFamily, fontSize: TextUnit, lineHeight: TextUnit,
                         fontWeight: FontWeight = FontWeight.Normal) = TextStyle(
