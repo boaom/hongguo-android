@@ -129,7 +129,7 @@ internal fun MyScreen(
             PlaybillMine(state, model, updateState, updateModel, accountName, accountStatus, accountAvatar, onAccount, openSettings)
             return
         }
-        AppThemeStyle.RAIL -> {
+        AppThemeStyle.RAIL, AppThemeStyle.INK -> {
             RailMine(
                 state = state, model = model, updateState = updateState, updateModel = updateModel,
                 accountName = accountName, accountStatus = accountStatus, accountAvatar = accountAvatar,
@@ -1706,8 +1706,8 @@ private fun ThemePreview(style: AppThemeStyle, dark: Boolean?) {
                 }
                 PreviewNav(p)
             }
-            // 集刻度预览：刻度尺 + 中性底
-            AppThemeStyle.RAIL -> Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // 集刻度预览：刻度尺 + 中性底（墨青同款版面，换色）
+            AppThemeStyle.RAIL, AppThemeStyle.INK -> Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.fillMaxWidth().height(7.dp).clip(CircleShape).background(p.card))
                 Box(Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(4.dp)).background(PreviewTones[3]))
                 Row(Modifier.fillMaxWidth().height(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -215,7 +215,7 @@ internal fun LiquidGlassNavigationBar(
         focus.clearFocus()
         val tab = currentTabs[index].tab
         // 集刻度的追更进收藏,其它主题的片单仍进历史(见 AppNavigation 同处注释)。
-        currentOnSelect(if (tab == AppTab.FAVORITES && style == AppThemeStyle.RAIL) AppTab.FAVORITES
+        currentOnSelect(if (tab == AppTab.FAVORITES && (style == AppThemeStyle.RAIL || style == AppThemeStyle.INK)) AppTab.FAVORITES
             else if (tab == AppTab.FAVORITES) AppTab.HISTORY else tab)
     }
 

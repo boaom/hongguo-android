@@ -47,7 +47,8 @@ enum class AppThemeStyle(val key: String, val label: String, val summary: String
     CARDS("cards", "内容卡片", "卡片式布局：频道切换、热度榜和双列瀑布流，信息更紧凑。"),
     PLAYBILL("playbill", "红果场刊", "纸面场刊布局：报头、今晚首演和编号剧目目录，像一份每晚更新的场刊。"),
     GAZETTE("gazette", "红果小报", "新闻纸版面：双栏头条、新剧速递和黑底剧目榜，像一份每天出版的剧报。"),
-    RAIL("rail", "集刻度", "按集组织的版面：一条刻度尺读完 80 集的进度，追更页一眼看出还剩多少。");
+    RAIL("rail", "集刻度", "按集组织的版面：一条刻度尺读完 80 集的进度，追更页一眼看出还剩多少。"),
+    INK("ink", "墨青", "集刻度同款版面换上冷静的墨青色调，少了红的张力，多一分沉稳。");
 
     companion object {
         fun fromKey(key: String?): AppThemeStyle = entries.firstOrNull { it.key == key } ?: WARM
@@ -317,6 +318,37 @@ internal val RailDarkPalette = HongguoPalette(
     statusBlue = Color(0xFF74A8FF), statusBlueSoft = Color(0xFF1C293D),
 )
 
+/** 墨青 INK：集刻度同版面，冷青绿调，克制不抢戏。 */
+internal val InkPalette = HongguoPalette(
+    isDark = false,
+    accent = Color(0xFF1F6F6B), onAccent = Color.White,
+    accentText = Color(0xFF1C5450), accentBorder = Color(0xFFDCE9E7), softAccent = Color(0xFFE3F1EF),
+    ink = Color(0xFF17302E), muted = Color(0xFF4C5B59),
+    canvas = Color(0xFFFCFBFA), cream = Color(0xFFF2F8F7), line = Color(0xFFDCE9E7), card = Color(0xFFFFFFFF),
+    navMuted = Color(0xFF4C5B59), navDivider = Color(0xFFDCE9E7),
+    noticeBackground = Color(0xFFE3F1EF), noticeText = Color(0xFF1C5450),
+    accountCardStart = Color(0xFFFFFFFF), accountCardEnd = Color(0xFFF2F8F7),
+    accountCardBorder = Color(0xFFDCE9E7), accountCardGlow = Color(0x171F6F6B),
+    statusOk = Color(0xFF1E8E5A), statusOkSoft = Color(0xFFE6F6EE),
+    statusWarn = Color(0xFFC77700), statusWarnSoft = Color(0xFFFFF4E0),
+    statusBlue = Color(0xFF2F6FD6), statusBlueSoft = Color(0xFFEAF1FD),
+)
+
+internal val InkDarkPalette = HongguoPalette(
+    isDark = true,
+    accent = Color(0xFF1F6F6B), onAccent = Color.White,
+    accentText = Color(0xFF4FB8B2), accentBorder = Color(0xFF264340), softAccent = Color(0xFF1A3330),
+    ink = Color(0xFFEAF4F3), muted = Color(0xFF9DB5B2),
+    canvas = Color(0xFF101817), cream = Color(0xFF17201F), line = Color(0xFF223130), card = Color(0xFF17201F),
+    navMuted = Color(0xFF9DB5B2), navDivider = Color(0xFF223130),
+    noticeBackground = Color(0xFF1A3330), noticeText = Color(0xFF8FE0D8),
+    accountCardStart = Color(0xFF192927), accountCardEnd = Color(0xFF122220),
+    accountCardBorder = Color(0xFF264340), accountCardGlow = Color(0x1C4FB8B2),
+    statusOk = Color(0xFF4FD18B), statusOkSoft = Color(0xFF1B3326),
+    statusWarn = Color(0xFFF6B94E), statusWarnSoft = Color(0xFF362A16),
+    statusBlue = Color(0xFF74A8FF), statusBlueSoft = Color(0xFF1C293D),
+)
+
 internal fun AppThemeStyle.palette(dark: Boolean = this == AppThemeStyle.IMMERSIVE): HongguoPalette = when (this) {
     AppThemeStyle.WARM -> if (dark) WarmDarkPalette else WarmPalette
     AppThemeStyle.IMMERSIVE -> if (dark) ImmersivePalette else ImmersiveLightPalette
@@ -324,6 +356,7 @@ internal fun AppThemeStyle.palette(dark: Boolean = this == AppThemeStyle.IMMERSI
     AppThemeStyle.PLAYBILL -> if (dark) PlaybillDarkPalette else PlaybillPalette
     AppThemeStyle.GAZETTE -> if (dark) GazetteDarkPalette else GazettePalette
     AppThemeStyle.RAIL -> if (dark) RailDarkPalette else RailPalette
+    AppThemeStyle.INK -> if (dark) InkDarkPalette else InkPalette
 }
 
 // Default is WarmPalette, used only if read outside HongguoTheme (e.g. a screen that
@@ -367,7 +400,7 @@ internal val StatusBlueSoft: Color @Composable @ReadOnlyComposable get() = Local
  * lighter [HongguoPalette.accentText] on dark: the brand red is under 4.5:1 on a near-black bar.
  */
 internal fun HongguoPalette.navigationActiveColor(style: AppThemeStyle): Color = when (style) {
-    AppThemeStyle.RAIL, AppThemeStyle.WARM -> if (isDark) accentText else accent
+    AppThemeStyle.RAIL, AppThemeStyle.INK, AppThemeStyle.WARM -> if (isDark) accentText else accent
     AppThemeStyle.IMMERSIVE, AppThemeStyle.CARDS, AppThemeStyle.PLAYBILL, AppThemeStyle.GAZETTE -> ink
 }
 
@@ -379,7 +412,7 @@ internal fun HongguoPalette.navigationActiveColor(style: AppThemeStyle): Color =
 internal val AppThemeStyle.detailPictureUnderStatusBar: Boolean get() = when (this) {
     AppThemeStyle.IMMERSIVE, AppThemeStyle.CARDS -> true
     // 暖白精修's header runs on into the status bar's color; 场刊 and 小报 are paper sheets; 集刻度 opens on a title row.
-    AppThemeStyle.WARM, AppThemeStyle.PLAYBILL, AppThemeStyle.GAZETTE, AppThemeStyle.RAIL -> false
+    AppThemeStyle.WARM, AppThemeStyle.PLAYBILL, AppThemeStyle.GAZETTE, AppThemeStyle.RAIL, AppThemeStyle.INK -> false
 }
 
 private val LightNavigationScrim = android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
