@@ -32,11 +32,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,19 +109,25 @@ private fun updateSourceShortLabel(source: UpdateSource): String = when (source)
     UpdateSource.DIRECT -> "直连"
     UpdateSource.PROXY_PRIMARY -> "加速1"
     UpdateSource.PROXY_BACKUP -> "加速2"
+    UpdateSource.PROXY_MONLOR -> "加速3"
 }
 
 /** Installation and download remain owned by the update model, including return from Settings. */
 @Composable
 internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activity: Activity, deferred: Boolean = false) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, model, activity) {
+    DisposableEffect(lifecycle, model, activity, deferred) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) model.onResume(activity)
+            if (event == Lifecycle.Event.ON_RESUME && !deferred) model.onResume(activity)
         }
         lifecycle.addObserver(observer)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) model.onResume(activity)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !deferred) model.onResume(activity)
         onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(state.pendingAutoInstall, state.downloadedFile, deferred) {
+        if (!deferred && state.pendingAutoInstall && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            model.deliverPendingAutoInstall(activity)
+        }
     }
     if (!state.visible || deferred) return
 
@@ -138,10 +140,10 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
     val sections = remember(update?.notes) { parseUpdateNotes(update?.notes.orEmpty()) }
 
     Dialog(
-        onDismissRequest = { if (!state.downloading) model.dismiss() },
+        onDismissRequest = model::dismiss,
         properties = DialogProperties(
-            dismissOnBackPress = !state.downloading,
-            dismissOnClickOutside = !state.downloading,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),
@@ -153,7 +155,6 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    enabled = !state.downloading,
                     onClick = model::dismiss,
                 )
                 .semantics { testTagsAsResourceId = true },
@@ -225,18 +226,21 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                 fontSize = 12.sp,
                             )
                         }
-                        if (!state.downloading) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Cream)
-                                    .testTag("update_close")
-                                    .clickable(onClick = model::dismiss),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp), tint = Muted)
-                            }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Cream)
+                                .testTag("update_close")
+                                .clickable(onClick = model::dismiss),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                AppIcons.Close,
+                                contentDescription = if (state.downloading) "转入后台下载" else "关闭",
+                                modifier = Modifier.size(16.dp),
+                                tint = Muted,
+                            )
                         }
                     }
 
@@ -290,7 +294,7 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                         )
                     }
 
-                    // Expandable 4-segment route picker
+                    // Expandable route picker
                     AnimatedVisibility(
                         visible = showRouteBar,
                         enter = expandVertically() + fadeIn(),
@@ -336,7 +340,7 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                 }
                             }
                             val routeHint = state.activeSource?.let { "当前命中：${it.label}" }
-                                ?: if (state.source == UpdateSource.AUTO) "直连失败时自动回退两条国内加速线路" else "已指定 ${state.source.label}"
+                                ?: if (state.source == UpdateSource.AUTO) "直连失败时依次尝试加速线路" else "已指定 ${state.source.label}"
                             Text(routeHint, color = Muted, fontSize = 11.sp)
                         }
                     }
@@ -443,7 +447,7 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Icon(Icons.Outlined.CheckCircle, null, Modifier.size(20.dp), tint = StatusOk)
+                                    Icon(AppIcons.CheckCircle, null, Modifier.size(20.dp), tint = StatusOk)
                                     Text(state.status, color = Ink, fontSize = 14.sp, lineHeight = 21.sp)
                                 }
                             }
@@ -461,7 +465,7 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                     verticalAlignment = Alignment.Top,
                                 ) {
                                     Icon(
-                                        Icons.Outlined.ErrorOutline,
+                                        AppIcons.ErrorOutline,
                                         null,
                                         Modifier.padding(top = 1.dp).size(17.dp),
                                         tint = StatusWarn,
@@ -477,11 +481,7 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                         }
 
                         if (state.error != null) {
-                            val fallbackSource = if (state.source == UpdateSource.PROXY_PRIMARY) {
-                                UpdateSource.PROXY_BACKUP
-                            } else {
-                                UpdateSource.PROXY_PRIMARY
-                            }
+                            val fallbackSource = UpdateSources.nextProxy(state.source)
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = StatusWarnSoft,
@@ -495,7 +495,7 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = StatusWarn)
+                                        Icon(AppIcons.ErrorOutline, null, Modifier.size(16.dp), tint = StatusWarn)
                                         Text(
                                             text = state.status.ifBlank { "当前线路暂时无法完成更新" },
                                             color = StatusWarn,
@@ -614,11 +614,18 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                             .clickable(onClick = model::cancelDownload),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Outlined.Close, contentDescription = "取消下载", modifier = Modifier.size(18.dp), tint = Ink)
+                                        Icon(AppIcons.Close, contentDescription = "取消下载", modifier = Modifier.size(18.dp), tint = Ink)
                                     }
                                 }
+                                UpdatePrimaryPillButton(
+                                    label = "后台静默下载",
+                                    containerColor = Cream,
+                                    contentColor = Ink,
+                                    tag = "update_background",
+                                    onClick = model::minimizeToBackground,
+                                )
                                 Text(
-                                    text = "当前命中：${(state.activeSource ?: state.source).label} · 完成后自动校验 SHA-256",
+                                    text = "当前命中：${(state.activeSource ?: state.source).label} · 完成后自动校验并安装",
                                     color = Muted,
                                     fontSize = 11.sp,
                                     textAlign = TextAlign.Center,
@@ -652,7 +659,7 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                     containerColor = StatusOk,
                                     contentColor = Color.White,
                                     tag = "update_install",
-                                    leadingIcon = Icons.Outlined.VerifiedUser,
+                                    leadingIcon = AppIcons.VerifiedUser,
                                     onClick = { model.openInstaller(activity) },
                                 )
                             }
@@ -665,6 +672,15 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                     tag = "update_retry",
                                     onClick = { if (update != null) model.downloadUpdate() else model.checkForUpdates() },
                                 )
+                                if (update != null) {
+                                    UpdatePrimaryPillButton(
+                                        label = "后台静默重试",
+                                        containerColor = Cream,
+                                        contentColor = Ink,
+                                        tag = "update_download_background",
+                                        onClick = model::downloadUpdateInBackground,
+                                    )
+                                }
                             }
 
                             update != null -> {
@@ -674,6 +690,13 @@ internal fun UpdateDialogs(state: UpdateUiState, model: UpdateViewModel, activit
                                     contentColor = OnOrange,
                                     tag = "update_download",
                                     onClick = model::downloadUpdate,
+                                )
+                                UpdatePrimaryPillButton(
+                                    label = "后台静默下载",
+                                    containerColor = Cream,
+                                    contentColor = Ink,
+                                    tag = "update_download_background",
+                                    onClick = model::downloadUpdateInBackground,
                                 )
                             }
 

@@ -3,6 +3,7 @@ package com.hongguo.android
 import androidx.compose.foundation.isSystemInDarkTheme
 import android.content.res.Configuration
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -10,23 +11,31 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.EnterExitState
 import androidx.compose.runtime.SideEffect
@@ -40,9 +49,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -50,14 +62,21 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hongguo.account.AccountSessionStatus
 import com.hongguo.account.AccountViewModel
+import com.hongguo.tv.TvMode
+
+private val GlassRailWidth = 60.dp
+private val GlassRailMargin = 8.dp
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (TvMode.redirectFromPhoneIfNeeded(this)) return
         applyThemeWindow(storedThemePalette())
         setContent {
             val model: HongguoViewModel = viewModel()
@@ -66,14 +85,21 @@ class MainActivity : ComponentActivity() {
             // The style picks each page's layout; the mode picks light or dark colors for it.
             val layout = state.themeStyle
             val dark = resolveDark(state.themeMode, layout, isSystemInDarkTheme())
+            val showDetailPage = state.selectedCard != null &&
+                (state.playerReturnsToDetail || state.detailReturnsToPlayer || state.detailError != null)
             // 沉浸暗场's video feed stays dark in every mode, with its status bar and bottom bar.
-            val feedDark = layout == AppThemeStyle.IMMERSIVE && state.tab == AppTab.HOME && state.selectedCard == null
-            // A detail page's blurred header runs behind the transparent status bar in every theme.
+            val feedDark = layout == AppThemeStyle.IMMERSIVE && state.tab == AppTab.HOME && !showDetailPage
+            // A detail page's blurred header and the account page's cinema hero run behind the transparent status bar.
             var detailPictureUnderBar by remember(state.selectedCard?.id) { mutableStateOf(true) }
-            val statusBarOverPicture = state.selectedCard != null && detailPictureUnderBar
+            var accountHeroUnderBar by remember(state.tab, state.accountPageVisit) { mutableStateOf(true) }
+            val statusBarOverPicture = (showDetailPage && detailPictureUnderBar) ||
+                (!showDetailPage && state.tab == AppTab.ACCOUNT && accountHeroUnderBar)
             // The player owns the system bars while open; the theme re-applies them when it closes.
             HongguoTheme(layout, dark = dark, windowDark = dark || feedDark, statusBarOverPicture = statusBarOverPicture, applyToWindow = !state.playerOpen) {
-                CompositionLocalProvider(LocalDetailPictureUnderBar provides { detailPictureUnderBar = it }) {
+                CompositionLocalProvider(
+                    LocalDetailPictureUnderBar provides { detailPictureUnderBar = it },
+                    LocalAccountHeroUnderBar provides { accountHeroUnderBar = it },
+                ) {
                 val pageStates = rememberSaveableStateHolder()
                 val accountModel: AccountViewModel = viewModel()
                 val accountState by accountModel.state.collectAsStateWithLifecycle()
@@ -87,12 +113,30 @@ class MainActivity : ComponentActivity() {
                     com.hongguo.api.service.PublicEpisodeSource.setWebsiteCookie(
                         accountModel.websiteCookie(), accountModel.websiteCookieSource())
                 }
+                var immersiveCommentsOpen by remember { mutableStateOf(false) }
+                var commentLoginVisible by rememberSaveable { mutableStateOf(false) }
+                val openCommentLogin: () -> Unit = { commentLoginVisible = true }
+                val feedCommentsOpen = feedDark && immersiveCommentsOpen && !state.playerOpen
+                LaunchedEffect(signedIn, commentLoginVisible) {
+                    if (signedIn && commentLoginVisible) commentLoginVisible = false
+                }
+                // Surface account favorite/sync feedback on detail, immersive home and local favorites pages where no inline AccountNotice exists.
+                val accountMessageInline = state.selectedCard == null && !state.playerOpen &&
+                    state.tab in setOf(AppTab.ACCOUNT, AppTab.ACCOUNT_SETTINGS, AppTab.FAVORITES)
+                LaunchedEffect(accountState.message, accountMessageInline, state.playerOpen) {
+                    val msg = accountState.message ?: return@LaunchedEffect
+                    if (!state.playerOpen && !accountMessageInline) {
+                        accountModel.consumeMessage()
+                        snackbar.showSnackbar(msg, duration = SnackbarDuration.Short)
+                    }
+                }
                 BackHandler(enabled = state.playerOpen || state.selectedCard != null || state.tab != AppTab.HOME) {
                     when {
                         state.playerOpen -> model.closePlayer()
                         state.selectedCard != null -> model.closeDetail()
                         state.tab == AppTab.SEARCH -> model.closeSearch()
                         state.tab == AppTab.RANK -> model.closeRank()
+                        state.tab == AppTab.NEW_DRAMA_CALENDAR -> model.closeNewDramaCalendar()
                         state.tab == AppTab.ACCOUNT -> model.closeAccount()
                         state.tab == AppTab.SETTINGS -> model.closeSettings()
                         state.tab == AppTab.THEME_STYLE -> model.closeThemeStyle()
@@ -105,29 +149,39 @@ class MainActivity : ComponentActivity() {
                         else -> model.selectTab(AppTab.HOME)
                     }
                 }
-                // The player rises over the detail page and fades away when closed.
-                AnimatedContent(targetState = state.playerOpen && state.detail != null, label = "player_transition",
-                    transitionSpec = {
-                        if (targetState) (slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 8 } + fadeIn(tween(220)))
-                            .togetherWith(fadeOut(tween(180)))
-                        else fadeIn(tween(220)).togetherWith(slideOutVertically(tween(260)) { it / 10 } + fadeOut(tween(200)))
-                    }) { playerShown ->
-                // False as soon as the player starts closing (or the page starts leaving), not when the fade ends.
-                val playerActive = transition.targetState == EnterExitState.Visible
-                if (playerShown) EpisodePlayerScreen(state, model, accountModel, active = playerActive)
-                else {
-                    val showNav = state.selectedCard == null && state.tab !in setOf(
-                        AppTab.SEARCH, AppTab.RANK, AppTab.ACCOUNT, AppTab.SETTINGS, AppTab.THEME_STYLE,
+                val playerShown = state.playerOpen && state.detail != null
+                val directPlayLoading = state.selectedCard != null && !playerShown && !showDetailPage && state.loadingDetail
+                // Keep the underlying navigation tree mounted while the player overlays it, so returning to
+                // Immersive Home resumes smoothly at the exact same card without rebuilding the pager.
+                Box(Modifier.fillMaxSize()) {
+                    val showNav = !feedCommentsOpen && !showDetailPage && state.tab !in setOf(
+                        AppTab.SEARCH, AppTab.RANK, AppTab.NEW_DRAMA_CALENDAR, AppTab.ACCOUNT, AppTab.SETTINGS, AppTab.THEME_STYLE,
                         AppTab.PLAYBACK_SETTINGS, AppTab.ACCOUNT_SETTINGS, AppTab.STORAGE_SETTINGS, AppTab.ABOUT, AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES,
                     )
-                    // 悬浮玻璃: the bar floats as a liquid-glass capsule and the page runs underneath it.
+                    // 液态玻璃: the bar floats as a liquid-glass capsule and the page runs underneath it.
                     val floatingNav = showNav && state.navBarStyle == NavBarStyle.GLASS
                     val backdrop = rememberGlassBackdrop()
-                    val navClearance = if (floatingNav) floatingNavClearance() else 0.dp
-                    Scaffold(containerColor = Canvas,
+                    val wide = isWideLayout()
+                    val glassRail = floatingNav && wide
+                    val glassBottom = floatingNav && !wide
+                    val navClearance = if (glassBottom) floatingNavClearance() else 0.dp
+                    val railClearance = if (glassRail) GlassRailWidth + GlassRailMargin * 2 else 0.dp
+                    var previewSurfaceVisible by remember { mutableStateOf(false) }
+                    val reportPreviewSurface = remember { { visible: Boolean -> previewSurfaceVisible = visible } }
+                    val glassOverVideo = floatingNav && feedDark && previewSurfaceVisible
+                    // The scaffold also paints the safe areas outside the feed's padded bounds.
+                    val screenCanvas = if (feedDark) Color.Black else Canvas
+                    Row(Modifier.fillMaxSize()) {
+                    if (wide && showNav && !floatingNav) {
+                        HongguoTheme(layout, dark = dark || feedDark, applyToWindow = false) {
+                            AppNavigationRail(state.tab, model::selectTab, layout)
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                    Scaffold(containerColor = screenCanvas, contentColor = Ink,
                         snackbarHost = { SnackbarHost(snackbar, Modifier.testTag("app_snackbar")
-                            .padding(bottom = if (floatingNav) 76.dp else 0.dp)) }, bottomBar = {
-                        if (showNav && !floatingNav) HongguoTheme(layout, dark = dark || feedDark, applyToWindow = false) {
+                            .padding(start = railClearance, bottom = if (glassBottom) 76.dp else 0.dp)) }, bottomBar = {
+                        if (showNav && !floatingNav && !wide) HongguoTheme(layout, dark = dark || feedDark, applyToWindow = false) {
                             AppNavigation(state.tab, model::selectTab, style = layout)
                         }
                     }) { insets ->
@@ -135,25 +189,36 @@ class MainActivity : ComponentActivity() {
                         // The top inset is applied per page: 沉浸暗场's feed and detail picture run up under the transparent
                         // status bar instead of leaving a solid band above them.
                         val topInset = insets.calculateTopPadding()
-                        val pagePadding = PaddingValues(start = insets.calculateStartPadding(direction), top = 0.dp,
-                            end = insets.calculateEndPadding(direction), bottom = if (floatingNav) 0.dp else insets.calculateBottomPadding())
+                        val safe = WindowInsets.safeDrawing.asPaddingValues()
+                        val safeStart = if (glassRail) maxOf(safe.calculateStartPadding(direction), insets.calculateStartPadding(direction))
+                            else insets.calculateStartPadding(direction)
+                        val safeEnd = if (glassRail) maxOf(safe.calculateEndPadding(direction), insets.calculateEndPadding(direction))
+                            else insets.calculateEndPadding(direction)
+                        val pagePadding = PaddingValues(start = safeStart, top = 0.dp, end = safeEnd,
+                            bottom = if (glassBottom) 0.dp else insets.calculateBottomPadding())
                         Box(Modifier.fillMaxSize()) {
+                        if (feedCommentsOpen) Spacer(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            .height(pagePadding.calculateBottomPadding()).background(EpisodeCommentsFooterColor))
                         CompositionLocalProvider(LocalNavClearance provides navClearance) {
                         // A detail page keeps drawing its last state while it slides out after 返回.
                         val lastDetail = remember { LastDetailState() }
-                        SideEffect { state.selectedCard?.let { lastDetail.key = "detail_${it.id}"; lastDetail.state = state } }
-                        val screenKey = state.selectedCard?.let { "detail_${it.id}" } ?: "tab_${state.tab.name}"
+                        SideEffect {
+                            if (showDetailPage) state.selectedCard?.let { lastDetail.key = "detail_${it.id}"; lastDetail.state = state }
+                        }
+                        val screenKey = if (showDetailPage) "detail_${state.selectedCard!!.id}" else "tab_${state.tab.name}"
                         Column(Modifier.fillMaxSize()
-                            .then(if (floatingNav) Modifier.glassBackdropSource(backdrop).background(Canvas) else Modifier)
+                            .then(if (floatingNav && !glassOverVideo) Modifier.glassBackdropSource(backdrop).background(screenCanvas) else Modifier)
                             .padding(pagePadding).semantics { testTagsAsResourceId = true }) {
-                        AnimatedContent(targetState = screenKey, label = "page_transition", modifier = Modifier.fillMaxSize(),
+                        AnimatedContent(targetState = screenKey, label = "page_transition", modifier = Modifier.fillMaxSize().clipToBounds(),
                             transitionSpec = { pageTransition(initialState, targetState) }) { key ->
-                        val pageActive = transition.targetState == EnterExitState.Visible
+                        val pageActive = !playerShown && transition.targetState == EnterExitState.Visible
                         CompositionLocalProvider(LocalPageActive provides pageActive) {
                         pageStates.SaveableStateProvider(key) {
                         Box(Modifier.fillMaxSize()) {
-                        Column(Modifier.fillMaxSize().background(Canvas)
-                            .padding(top = if (drawsUnderStatusBar(key, layout)) 0.dp else topInset)) {
+                        val immersiveHome = layout == AppThemeStyle.IMMERSIVE && key == "tab_${AppTab.HOME.name}"
+                        Column(Modifier.fillMaxSize().background(if (immersiveHome) Color.Black else Canvas)
+                            .padding(start = if (immersiveHome) 0.dp else railClearance,
+                                top = if (drawsUnderStatusBar(key, layout)) 0.dp else topInset)) {
                             // Each page draws its own state: a leaving detail page keeps its drama, never the next one.
                             val detailState = when {
                                 !key.startsWith("detail_") -> null
@@ -176,7 +241,12 @@ class MainActivity : ComponentActivity() {
                             val tabState = if (state.tab == keyTab) state else state.copy(tab = keyTab)
                             when (keyTab) {
                                 AppTab.HOME -> when (layout) {
-                                    AppThemeStyle.IMMERSIVE -> HongguoTheme(layout, dark = true, applyToWindow = false) { ImmersiveHome(state, model) }
+                                    AppThemeStyle.IMMERSIVE -> HongguoTheme(layout, dark = true, applyToWindow = false) {
+                                        ImmersiveHome(state, model, accountModel, railClearance = railClearance,
+                                            onVideoSurfaceVisible = if (floatingNav) reportPreviewSurface else null,
+                                            onCommentsVisibilityChanged = { immersiveCommentsOpen = it },
+                                            onCommentsLogin = openCommentLogin)
+                                    }
                                     AppThemeStyle.CARDS -> CardsHome(state, model)
                                     AppThemeStyle.PLAYBILL -> PlaybillHome(state, model)
                                     AppThemeStyle.GAZETTE -> GazetteHome(state, model)
@@ -197,6 +267,7 @@ class MainActivity : ComponentActivity() {
                                     AppThemeStyle.WARM -> CategoryScreen(state, model)
                                 }
                                 AppTab.RANK -> RankScreen(state, model)
+                                AppTab.NEW_DRAMA_CALENDAR -> NewDramaCalendarScreen(model, accountModel)
                                 AppTab.SEARCH -> SearchScreen(state, model,
                                     trending = if (layout == AppThemeStyle.CARDS) state.home.items.take(10) else emptyList())
                                 AppTab.FAVORITES, AppTab.HISTORY -> when (layout) {
@@ -215,17 +286,19 @@ class MainActivity : ComponentActivity() {
                                         accountState.websiteProfile?.avatarUrl else accountState.profile?.avatarUrl,
                                     accountStatus = when (accountState.sessionStatus) {
                                         AccountSessionStatus.WEBSITE_ONLY -> "官网已登录，手机云账号未接通"
-                                        AccountSessionStatus.LOGGED_IN -> if (accountState.syncEnabled) "进度同步已开启 · 云片单已连通"
-                                            else "云片单已连通 · 进度同步已关闭"
+                                        AccountSessionStatus.LOGGED_IN -> if (accountState.syncEnabled) "观看进度同步已开启" else "观看进度同步已关闭"
                                         AccountSessionStatus.NEEDS_VERIFICATION -> "已保存账号，等待重新验证"
-                                        else -> "登录后同步收藏、历史与预约"
+                                        else -> "登录后查看收藏、历史与预约"
                                     },
                                     accountSignedIn = signedIn,
-                                    cloudLibraryCount = if (signedIn) accountState.favorites.size else null,
-                                    cloudReservationCount = if (signedIn) accountState.reservations.size else null)
-                                AppTab.ACCOUNT -> AccountScreen(accountModel, onBack = model::closeAccount,
+                                    onOpenAccountSection = model::openAccountSection)
+                                AppTab.ACCOUNT -> AccountScreen(accountModel, onBack = model::closeAccount, accountPageVisit = state.accountPageVisit,
+                                    onOpenHistory = model::openPlayHistory,
                                     onOpenLibrary = model::openLibrary,
-                                    onAccountSettings = { model.selectTab(AppTab.ACCOUNT_SETTINGS) })
+                                    onRemoveFavorite = model::removeFavorite,
+                                    onAccountSettings = { model.selectTab(AppTab.ACCOUNT_SETTINGS) },
+                                    latestHistory = state.history.firstOrNull(),
+                                    historyCount = state.history.size)
                                 AppTab.SETTINGS -> SystemSettingsScreen(tabState,
                                     accountState = accountState,
                                     onAppearance = { model.selectTab(AppTab.THEME_STYLE) },
@@ -236,11 +309,14 @@ class MainActivity : ComponentActivity() {
                                 AppTab.THEME_STYLE -> ThemeStyleScreen(tabState, model, model::closeThemeStyle)
                                 AppTab.PLAYBACK_SETTINGS -> PlaybackSettingsScreen(tabState, model, model::closePlaybackSettings)
                                 AppTab.ACCOUNT_SETTINGS -> AccountSettingsScreen(accountModel,
+                                    historyCount = state.history.size,
+                                    favoriteCount = state.chaseFavorites.size,
+                                    onOpenHistory = model::openPlayHistory,
                                     onOpenAccount = { model.selectTab(AppTab.ACCOUNT) },
                                     onBack = model::closeAccountSettings)
                                 AppTab.STORAGE_SETTINGS -> StorageSettingsScreen(updateState, updateModel, model::closeStorageSettings)
                                 AppTab.ABOUT -> AboutSoftwareScreen(updateState, updateModel, model::closeAbout)
-                                AppTab.PLAY_HISTORY -> PlayHistoryScreen(tabState, model, accountModel)
+                                AppTab.PLAY_HISTORY -> PlayHistoryScreen(tabState, model)
                                 AppTab.LOCAL_FAVORITES -> LocalFavoritesScreen(tabState, model)
                             }
                             }
@@ -256,12 +332,61 @@ class MainActivity : ComponentActivity() {
                         }
                         }
                         if (floatingNav) HongguoTheme(layout, dark = dark || feedDark, applyToWindow = false) {
-                            AppNavigation(state.tab, model::selectTab, Modifier.align(Alignment.BottomCenter),
-                                style = layout, backdrop = backdrop)
+                            val placement = if (glassRail) Modifier.align(Alignment.CenterStart)
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
+                                .padding(start = GlassRailMargin, top = GlassRailMargin, bottom = GlassRailMargin)
+                                .size(GlassRailWidth, 256.dp)
+                            else Modifier.align(Alignment.BottomCenter)
+                            AppNavigation(state.tab, model::selectTab, placement,
+                                style = layout, backdrop = backdrop, vertical = glassRail, overVideo = glassOverVideo)
                         }
                         }
                     }
+                    }
+                    }
+                    AnimatedVisibility(
+                        visible = directPlayLoading,
+                        enter = fadeIn(tween(160)),
+                        exit = fadeOut(tween(140)),
+                        modifier = Modifier.align(Alignment.Center),
+                    ) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Orange)
+                                Text("正在打开剧集…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = playerShown,
+                        enter = fadeIn(tween(220, easing = SmoothEase)) +
+                            scaleIn(tween(260, easing = SmoothEase), initialScale = 0.96f),
+                        exit = fadeOut(tween(190, easing = FastOutLinearInEasing)) +
+                            scaleOut(tween(220, easing = SmoothEase), targetScale = 0.96f),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        // False as soon as the player starts closing, not when the exit animation ends.
+                        val playerActive = transition.targetState == EnterExitState.Visible
+                        EpisodePlayerScreen(state, model, accountModel, active = playerActive,
+                            onCommentsLogin = openCommentLogin)
+                    }
                 }
+                if (commentLoginVisible && !signedIn) Dialog(onDismissRequest = { commentLoginVisible = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+                    CompositionLocalProvider(LocalAccountHeroUnderBar provides {}) {
+                        Box(Modifier.fillMaxSize().background(Canvas)
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+                            AccountScreen(accountModel, onBack = { commentLoginVisible = false },
+                                onOpenLibrary = {}, onOpenHistory = {})
+                        }
+                    }
                 }
                 if (state.themeOnboardingPending) {
                     ThemeOnboardingDialog(current = state.themeStyle,
@@ -275,6 +400,22 @@ class MainActivity : ComponentActivity() {
                     if (themeHint == null || updateState.visible || state.themeOnboardingPending) return@LaunchedEffect
                     snackbar.showSnackbar(themeHint, withDismissAction = true, duration = SnackbarDuration.Long)
                     model.consumeThemeHint()
+                }
+                val updateNotice = updateState.notice
+                LaunchedEffect(updateNotice, state.playerOpen) {
+                    if (updateNotice == null) return@LaunchedEffect
+                    val failed = updateState.error != null && !updateState.downloading
+                    updateModel.consumeNotice()
+                    if (state.playerOpen) {
+                        Toast.makeText(this@MainActivity, updateNotice, Toast.LENGTH_SHORT).show()
+                        return@LaunchedEffect
+                    }
+                    val result = snackbar.showSnackbar(
+                        message = updateNotice,
+                        actionLabel = if (failed) "查看" else null,
+                        duration = if (failed) SnackbarDuration.Long else SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) updateModel.showUpdateDialog()
                 }
                 // A startup update prompt waits until the theme picker has been answered, so two dialogs never stack.
                 UpdateDialogs(updateState, updateModel, this@MainActivity, deferred = state.themeOnboardingPending)
@@ -310,34 +451,37 @@ private fun BrandHeader() {
     }
 }
 
-/** Pages opened on top (detail, 搜索, 账号, 设置, 主题样式) slide in from the right and back out; switching tabs cross-fades. */
-private fun AnimatedContentTransitionScope<String>.pageTransition(from: String, to: String): ContentTransform {
+private val SmoothEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/** Deeper pages slide above their parent. Both layers stay opaque while the pages move. */
+internal fun AnimatedContentTransitionScope<String>.pageTransition(from: String, to: String): ContentTransform {
     fun depth(key: String) = when {
         key.startsWith("detail_") -> 3
         key == "tab_${AppTab.THEME_STYLE.name}" || key == "tab_${AppTab.PLAYBACK_SETTINGS.name}" ||
             key == "tab_${AppTab.ACCOUNT_SETTINGS.name}" || key == "tab_${AppTab.STORAGE_SETTINGS.name}" ||
             key == "tab_${AppTab.ACCOUNT.name}" -> 2
         key == "tab_${AppTab.SEARCH.name}" || key == "tab_${AppTab.RANK.name}" ||
+            key == "tab_${AppTab.NEW_DRAMA_CALENDAR.name}" ||
             key == "tab_${AppTab.SETTINGS.name}" || key == "tab_${AppTab.ABOUT.name}" ||
             key == "tab_${AppTab.PLAY_HISTORY.name}" || key == "tab_${AppTab.LOCAL_FAVORITES.name}" -> 1
         else -> 0
     }
-    val forward = depth(to) > depth(from)
-    val back = depth(to) < depth(from)
-    val slide = tween<IntOffset>(280, easing = FastOutSlowInEasing)
+    val fromDepth = depth(from)
+    val toDepth = depth(to)
+    val slide = tween<IntOffset>(if (toDepth > fromDepth) 260 else 220, easing = SmoothEase)
     return when {
-        forward -> (slideInHorizontally(slide) { it / 3 } + fadeIn(tween(220)))
-            .togetherWith(fadeOut(tween(160)))
-        back -> fadeIn(tween(200))
-            .togetherWith(slideOutHorizontally(slide) { it / 3 } + fadeOut(tween(200)))
-            .apply { targetContentZIndex = -1f }
-        else -> fadeIn(tween(180, delayMillis = 60)).togetherWith(fadeOut(tween(120)))
-    }
+        toDepth > fromDepth -> slideInHorizontally(slide) { it }
+            .togetherWith(slideOutHorizontally(slide) { -it / 10 })
+        toDepth < fromDepth -> slideInHorizontally(slide) { -it / 10 }
+            .togetherWith(slideOutHorizontally(slide) { it })
+        else -> EnterTransition.None.togetherWith(ExitTransition.None)
+    }.using(null).apply { targetContentZIndex = toDepth.toFloat() }
 }
 
-/** Pages whose own picture fills the area behind the status bar (they pad their top controls themselves). */
+/** Pages whose own picture or hero fills the area behind the status bar (they pad their top controls themselves). */
 private fun drawsUnderStatusBar(key: String, layout: AppThemeStyle): Boolean =
-    key.startsWith("detail_") || (layout == AppThemeStyle.IMMERSIVE && key == "tab_${AppTab.HOME.name}")
+    key.startsWith("detail_") || key == "tab_${AppTab.ACCOUNT.name}" ||
+        (layout == AppThemeStyle.IMMERSIVE && key == "tab_${AppTab.HOME.name}")
 
 /** False while a page is animating out, so its back handlers and taps stand down. */
 internal val LocalPageActive = compositionLocalOf { true }

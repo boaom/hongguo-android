@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -62,7 +63,8 @@ internal val PlayerPanelColor = Color(0xFF211E1B)
  */
 @Composable
 internal fun PlayerSidePanel(visible: Boolean, onDismiss: () -> Unit, tag: String, fromStart: Boolean = false,
-                             dim: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+                             dim: Boolean = true, containerColor: Color = PlayerPanelColor.copy(alpha = .97f),
+                             contentColor: Color = Color.White, content: @Composable ColumnScope.() -> Unit) {
     BackHandler(enabled = visible, onBack = onDismiss)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val panelWidth = maxOf(maxWidth * .5f, 340.dp).coerceAtMost(maxWidth)
@@ -78,13 +80,13 @@ internal fun PlayerSidePanel(visible: Boolean, onDismiss: () -> Unit, tag: Strin
             Column(Modifier.width(panelWidth).fillMaxHeight().testTag(tag)
                 .clip(if (fromStart) RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)
                     else RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
-                .background(PlayerPanelColor.copy(alpha = .97f))
+                .background(containerColor)
                 // Taps on the panel's own blank space must not reach the dimmed picture behind it.
                 .pointerInput(Unit) { detectTapGestures { } }
                 .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars)
                     .only((if (fromStart) WindowInsetsSides.Start else WindowInsetsSides.End) + WindowInsetsSides.Vertical))
                 .padding(start = if (fromStart) 20.dp else 22.dp, end = if (fromStart) 22.dp else 20.dp, top = 22.dp, bottom = 16.dp)) {
-                CompositionLocalProvider(LocalContentColor provides Color.White) { content() }
+                CompositionLocalProvider(LocalContentColor provides contentColor) { content() }
             }
         }
     }
@@ -97,22 +99,23 @@ internal fun PlayerSidePanel(visible: Boolean, onDismiss: () -> Unit, tag: Strin
 @Composable
 internal fun <T : Any> PlaybackOptionPicker(
     current: T, options: List<T>, anchor: Rect, origin: Offset, tag: String, optionName: String,
-    label: (T) -> String, onSelect: (T) -> Unit, onDismiss: () -> Unit,
+    label: (T) -> String, onSelect: (T) -> Unit, onDismiss: () -> Unit, itemMinHeight: Dp = 44.dp,
 ) {
     BackHandler(onBack = onDismiss)
     Box(Modifier.fillMaxSize().testTag("${tag}_scrim").pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
     Column(Modifier
         .layout { measurable, constraints ->
             val gap = 6.dp.roundToPx()
-            val above = (anchor.top - origin.y).roundToInt() - gap
-            val below = constraints.maxHeight - (anchor.bottom - origin.y).roundToInt() - gap
-            val maxHeight = maxOf(above, below).coerceIn(0, constraints.maxHeight)
+            val edge = 12.dp.roundToPx()
+            val above = ((anchor.top - origin.y).roundToInt() - gap - edge).coerceAtLeast(0)
+            val below = (constraints.maxHeight - (anchor.bottom - origin.y).roundToInt() - gap - edge).coerceAtLeast(0)
+            val maxHeight = maxOf(above, below).coerceIn(0, (constraints.maxHeight - edge * 2).coerceAtLeast(0))
             val list = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxHeight = maxHeight))
             layout(constraints.maxWidth, constraints.maxHeight) {
                 val x = (anchor.center.x - origin.x - list.width / 2f).roundToInt()
                     .coerceIn(0, (constraints.maxWidth - list.width).coerceAtLeast(0))
-                val y = if (above >= list.height) above - list.height
-                    else (anchor.bottom - origin.y).roundToInt() + gap
+                val y = if (above >= list.height) ((anchor.top - origin.y).roundToInt() - gap - list.height).coerceAtLeast(edge)
+                    else ((anchor.bottom - origin.y).roundToInt() + gap).coerceAtMost((constraints.maxHeight - list.height - edge).coerceAtLeast(0))
                 list.place(x, y)
             }
         }
@@ -126,7 +129,7 @@ internal fun <T : Any> PlaybackOptionPicker(
             val isSelected = current == option
             val optionLabel = label(option)
             val optionId = option.toString().ifEmpty { "auto" }
-            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("${tag}_$optionId")
+            Box(Modifier.fillMaxWidth().heightIn(min = itemMinHeight).testTag("${tag}_$optionId")
                 .semantics { selected = isSelected; contentDescription = "$optionLabel$optionName" }
                 .clickable { onSelect(option) }.padding(horizontal = 22.dp),
                 contentAlignment = Alignment.Center) {

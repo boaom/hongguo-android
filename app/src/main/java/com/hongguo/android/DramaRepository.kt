@@ -3,12 +3,14 @@ package com.hongguo.android
 import com.hongguo.account.protocol.RankBoard
 import com.hongguo.account.protocol.RankPage
 import com.hongguo.account.protocol.RelatedWork
+import com.hongguo.account.protocol.UpcomingRankPage
 import com.hongguo.account.protocol.WebsiteCatalogClient
 import com.hongguo.account.protocol.RelatedWorksClient
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import com.hongguo.api.service.Client
 import com.hongguo.api.service.AppSource
+import com.hongguo.api.service.PlaybackDevice
 import com.hongguo.api.service.PublicEpisodeSource
 import com.hongguo.api.service.Stream
 import com.hongguo.api.service.ProgressiveMedia
@@ -51,6 +53,12 @@ data class DramaDetail(
     val episodes: List<Episode>,
     /** Empty when the platform returns no cast data; the detail page hides the section then. */
     val cast: List<CastMember> = emptyList(),
+    /** Official heat text from the detail payload, e.g. "红果热度值8480万". */
+    val heatText: String = "",
+    /** Numeric heat, shown when the text is absent. */
+    val hotScore: Long = 0,
+    /** Followers/favorites count from the detail payload. */
+    val favorites: Long = 0,
 )
 
 data class DramaPage(val items: List<DramaCard>, val hasMore: Boolean, val nextOffset: Int)
@@ -59,6 +67,7 @@ data class PreparedVideo(
     val path: String,
     val requestId: Long = 0,
     val session: ProgressiveMedia.Session? = null,
+    val qualityLabel: String = "",
 )
 
 /** UI uses the on-device Java core directly; no localhost service is involved. */
@@ -96,6 +105,23 @@ class DramaRepository {
             DiscoveryMapper.page(page.items, page.hasMore, page.nextSkip, start, seen)
         }
 
+    /** 真人短剧用官方今日标记，漫剧和 AI 剧沿用官网近 7 天上架范围。 */
+    suspend fun calendarLatest(genre: String, offset: Int, seenIds: List<String>): DramaPage =
+        runInterruptible(Dispatchers.IO) {
+            val start = offset.coerceAtLeast(0)
+            val seen = DiscoveryMapper.seenTail(seenIds)
+            val page = Client.latestPage(genre, genre == "short_play", DiscoveryMapper.PAGE_SIZE, start == 0, seen, start)
+            DiscoveryMapper.page(page.items, page.hasMore, page.nextSkip, start, seen)
+        }
+
+    suspend fun calendarRecent14(genre: String, offset: Int, seenIds: List<String>): DramaPage =
+        runInterruptible(Dispatchers.IO) {
+            val start = offset.coerceAtLeast(0)
+            val seen = DiscoveryMapper.seenTail(seenIds)
+            val page = Client.browsePage(genre, mapOf("sort" to "online_time", "days" to "days_14", "limit" to DiscoveryMapper.PAGE_SIZE.toString()), seen, start)
+            DiscoveryMapper.page(page.items, page.hasMore, page.nextSkip, start, seen)
+        }
+
     suspend fun search(query: String, offset: Int): DramaPage = runInterruptible(Dispatchers.IO) {
         val page = Client.searchPage(query, 20, offset)
         val cards = page.items.mapNotNull { raw ->
@@ -119,6 +145,13 @@ class DramaRepository {
     private val websiteClient by lazy { WebsiteCatalogClient(publicHttp) }
 
     suspend fun rank(board: RankBoard, page: Int): RankPage = runInterruptible(Dispatchers.IO) { websiteClient.rank(board, page) }
+
+    internal suspend fun calendarUpcoming(page: Int): UpcomingRankPage =
+        runInterruptible(Dispatchers.IO) { websiteClient.upcomingRank(page) }
+
+    suspend fun actorRank(board: ActorRankBoard, cursor: ActorRankCursor?): ActorRankPage = runInterruptible(Dispatchers.IO) {
+        ActorRankCatalog.page(board, cursor)
+    }
 
     suspend fun suggestions(query: String): List<String> = runInterruptible(Dispatchers.IO) { websiteClient.suggestions(query) }
 
@@ -161,6 +194,9 @@ class DramaRepository {
             summary = Json.optStr(meta["abstract"], card.summary),
             episodes = episodes,
             cast = cast,
+            heatText = Json.optStr(meta["heat_text"], "").trim(),
+            hotScore = Json.optLong(meta["hot_score"], 0),
+            favorites = Json.optLong(meta["followed_cnt"], 0),
         )
     }
 
@@ -183,13 +219,14 @@ class DramaRepository {
                 listener.update("resolving", 0, -1)
                 val track = AppSource.fetch(episode.id, quality, seriesId)
                 context.ensureActive()
+                val qualityLabel = track.definition.orEmpty().takeUnless { it == "?" }.orEmpty()
                 track.publicDurationSeconds?.let { duration ->
-                    Stream.cachedPath(episode.id, quality, duration)?.let { return@runInterruptible PreparedVideo(episode.id, it) }
+                    Stream.cachedPath(episode.id, quality, duration)?.let { return@runInterruptible PreparedVideo(episode.id, it, qualityLabel = qualityLabel) }
                 }
                 try {
                     allocated = ProgressiveMedia.open(track, listener)
                     opening = false
-                    PreparedVideo(episode.id, "", session = allocated)
+                    PreparedVideo(episode.id, "", session = allocated, qualityLabel = qualityLabel)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (unsupported: ProgressiveMedia.UnsupportedException) {
                     if (!allowFallback) throw unsupported
@@ -198,7 +235,7 @@ class DramaRepository {
                         override fun update(stage: String, done: Long, total: Long) { if (context.isActive) progress(stage, done, total) }
                         override fun isCancelled(): Boolean = !context.isActive || Thread.currentThread().isInterrupted
                     })
-                    PreparedVideo(episode.id, path)
+                    PreparedVideo(episode.id, path, qualityLabel = qualityLabel)
                 }
             }
             handedOff = true
@@ -247,10 +284,12 @@ fun readableFailure(error: Throwable, action: String): String {
     if (chain.any { it is AppSource.EmptyPlaybackResponseException }) {
         return "播放服务连续返回空响应，请稍后重试或选择其他集。"
     }
+    val registration = chain.filterIsInstance<PlaybackDevice.RegistrationException>().firstOrNull()?.message
     return when {
         chain.any { it is UnknownHostException } -> "网络连接不可用，请检查网络后重试。"
         chain.any { it is SocketTimeoutException } -> "连接超时，请稍后重试。"
         chain.any { it is SSLException } -> "安全连接失败，请检查网络和设备时间。"
+        registration != null -> registration
         hint.contains("no space") || hint.contains("enospc") -> "设备存储空间不足，请清理空间后重试。"
         hint.contains("上游未返回数据") -> "内容服务暂未返回数据，请稍后重试。"
         hint.contains("empty_episodes") -> "暂时没有获取到可播放剧集，请稍后重试。"

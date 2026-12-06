@@ -4,11 +4,11 @@
 
 - GitHub 仓库：[OOIUa/hongguo-android](https://github.com/OOIUa/hongguo-android)。
 - 首个支持在线更新的版本：`0.3.0`，`versionCode=3`，tag 为 `v0.3.0`。
-- 当前源码版本为 `0.8.0`，`versionCode=46`，包含播放源恢复（PR #19）、「我的 / 软件设置 / 账号设置 / 存储设置」与底部抽屉在线更新弹窗改版、详情页 C1 完整 3:4 大海报与追剧页重构，以及 2.5× / 3× 倍速播放。
+- 当前源码版本为 `0.9.1`，`versionCode=55`。本版新增横屏亮度和音量滑条及官网预约榜，扩充漫剧和 AI 剧上新日历，优化页面切换和列表封面，修复弹幕设置闪退及竖屏状态栏无法自动隐藏的问题。
 - 账号功能仍处于测试阶段。发行说明需简要说明官网验证、固定批次片单及可选进度上报的使用范围，实际登录与同步结果需用本人账号核对。
 - 应用 ID：`com.hongguo.android`；当前最低系统为 API 26。
 - 固定清单地址：`https://github.com/OOIUa/hongguo-android/releases/latest/download/update.json`。
-- 自动检查开关开启时，每次重新启动应用在后台检查一次（0.7.1 起移除 24 小时间隔），有兼容新版才提醒；“我的”提供手动检查入口。下载与系统安装均需用户操作，更新窗口保留直连、两条加速线路及自动切换。
+- 自动检查开关开启时，每次重新启动应用在后台检查一次（0.7.1 起移除 24 小时间隔），有兼容新版才提醒；“我的”提供手动检查入口。下载与系统安装均需用户操作，更新窗口支持直连、三条加速线路及自动切换。
 
 0.1.x / 0.2.x 用户需手动覆盖安装一次支持在线更新的新版（0.3.0 及以后），才会获得后续在线更新入口。发布应使用既有相同签名，避免破坏现有安装与本机数据。
 
@@ -83,9 +83,9 @@ pwsh -File scripts/prepare-release.ps1
 5. 匿名访问固定的 `latest/download/update.json`，确认可经 HTTPS 重定向取得新清单；再校验清单指向的 tag、APK 文件名、真实文件大小及哈希。此过程不应需要 GitHub 账号或 token。
 6. 在已装旧版本且签名一致的测试设备上，手动检查更新，核对显示版本、下载进度、安装来源权限、系统安装交接与安装后的数据保留。
 
-清单和 APK 均走匿名 HTTPS。客户端只接受 GitHub、其明确的 release asset 主机，以及 UpdateSources.kt 中固定的 gh-proxy.com / ghfast.top 加速主机。代理请求只包装公开 GitHub Release 地址；不接受任意转发目标或嵌套代理，支持必要的 HTTPS 重定向。任何 GitHub 认证都只用于发布机器上的上传操作，不能嵌入 APK 或 update.json。
+清单和 APK 均走匿名 HTTPS。客户端只接受 GitHub、其明确的 release asset 主机，以及 UpdateSources.kt 中固定的 `gh-proxy.com`、`ghfast.top`、`gh.monlor.com` 加速主机。代理请求只包装公开 GitHub Release 地址；不接受任意转发目标或嵌套代理，支持必要的 HTTPS 重定向。任何 GitHub 认证都只用于发布机器上的上传操作，不能嵌入 APK 或 update.json。
 
-清单 `apkUrl` 仍必须填写本仓库的 GitHub 原始地址，不能换成代理 URL；客户端自行构造加速请求。发布说明中应同时提供两条 `https://代理域名/https://github.com/<仓库>/releases/download/<tag>/<APK>` 下载链接，供尚未安装支持加速版本的用户使用。更换代理服务时，应更新固定白名单并实测匿名清单、跳转和完整 APK 哈希，不能仅检查首页 HTTP 200。
+清单 `apkUrl` 仍必须填写本仓库的 GitHub 原始地址，不能换成代理 URL；客户端自行构造加速请求。README 的下载区列出三条 `https://代理域名/https://github.com/<仓库>/releases/download/<tag>/<APK>` 下载链接，供用户手动下载。更换代理服务时，应更新固定白名单并实测匿名清单、跳转和完整 APK 哈希，不能仅检查首页 HTTP 200。
 
 ## 发布后调整
 

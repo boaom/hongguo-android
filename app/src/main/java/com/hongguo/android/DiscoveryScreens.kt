@@ -9,11 +9,13 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,14 +35,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -79,6 +73,7 @@ internal fun HomeScreen(state: HongguoUiState, model: HongguoViewModel) {
         feed = state.home, tagPrefix = "home", emptyTitle = "这一页暂时没有剧集", columns = warmColumns(),
         emptyHint = "可以刷新，或切换上方内容类型。", onOpen = model::openDrama,
         onRefresh = model::refreshHome, onMore = model::loadMoreHome, skipLeading = 1,
+        feedTabs = { HomeFeedTabs(state, model) },
         header = {
             item(key = "home_search", span = { GridItemSpan(maxLineSpan) }) {
                 CatalogSearchEntry("搜索剧名，发现好故事", "home_search") { model.selectTab(AppTab.SEARCH) }
@@ -91,30 +86,32 @@ internal fun HomeScreen(state: HongguoUiState, model: HongguoViewModel) {
             if (state.history.isNotEmpty()) {
                 item(key = "home_continue", span = { GridItemSpan(maxLineSpan) }) {
                     WarmContinueRail(state.history, onOpen = model::openLibrary,
-                        onHistory = { model.openPlayHistory(local = true) })
-                }
-            }
-            item(key = "home_feeds", span = { GridItemSpan(maxLineSpan) }) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val tabs = rememberTabIndicator()
-                    // 推荐 is the default and sits last, so the row opens scrolled to its end.
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState(Int.MAX_VALUE))
-                        .slidingIndicator(tabs, state.homeFeed, Orange, width = 32.dp, height = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                        listOf(HomeFeed.RECOMMEND to "热度精选", HomeFeed.LATEST to "最新短剧", HomeFeed.COMIC to "漫剧榜单", HomeFeed.GUESS to "推荐")
-                            .forEach { (feed, label) ->
-                                CatalogTextTab(label, state.homeFeed == feed, "home_feed_${feed.name.lowercase(Locale.ROOT)}",
-                                    Modifier.tabAnchor(tabs, feed)) { model.selectHomeFeed(feed) }
-                            }
-                    }
-                    IconButton(onClick = model::refreshHome, enabled = !state.home.loading,
-                        modifier = Modifier.size(36.dp).testTag("home_refresh")) {
-                        Icon(Icons.Outlined.Refresh, "刷新首页", tint = Muted)
-                    }
+                        onHistory = model::openPlayHistory)
                 }
             }
         },
     )
+}
+
+@Composable
+private fun HomeFeedTabs(state: HongguoUiState, model: HongguoViewModel) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val tabs = rememberTabIndicator()
+        // 推荐 is the default and sits last, so the row opens scrolled to its end.
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState(Int.MAX_VALUE))
+            .slidingIndicator(tabs, state.homeFeed, Orange, width = 32.dp, height = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+            listOf(HomeFeed.LATEST to "最新短剧", HomeFeed.COMIC to "漫剧榜单", HomeFeed.GUESS to "推荐")
+                .forEach { (feed, label) ->
+                    CatalogTextTab(label, state.homeFeed == feed, "home_feed_${feed.name.lowercase(Locale.ROOT)}",
+                        Modifier.tabAnchor(tabs, feed)) { model.selectHomeFeed(feed) }
+                }
+        }
+        IconButton(onClick = model::refreshHome, enabled = !state.home.loading,
+            modifier = Modifier.size(36.dp).testTag("home_refresh")) {
+            Icon(AppIcons.Refresh, "刷新首页", tint = Muted)
+        }
+    }
 }
 
 /** 3 columns like the A design; falls back to 2 on narrow screens or large text so titles stay readable. */
@@ -122,31 +119,28 @@ internal fun HomeScreen(state: HongguoUiState, model: HongguoViewModel) {
 private fun warmColumns(): Int {
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp().value.toInt() }
     val narrow = LocalDensity.current.fontScale >= 1.3f || width < 360
-    // Phones get 3 (or 2) columns; tablets and landscape keep posters near phone size instead of stretching them.
+    // In portrait, wider tablets can fit more columns while keeping posters near phone size.
     return if (narrow) (width / 170).coerceIn(2, 6) else (width / 120).coerceIn(3, 8)
 }
 
 @Composable
 private fun WarmFeaturedBanner(card: DramaCard, onOpen: () -> Unit, onPlay: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(188.dp).clip(RoundedCornerShape(20.dp))
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardSurface)
         .clickable(role = Role.Button, onClick = onOpen).testTag("home_featured")) {
-        Cover(card.cover, card.title, Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
-             0f to Color.Black.copy(alpha = .12f), .35f to Color.Black.copy(alpha = .38f), 1f to Color.Black.copy(alpha = .82f))))
-        Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("今日推荐", color = Color.White.copy(alpha = .85f), fontSize = 12.sp)
-                Text(card.title, color = Color.White, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (card.episodeCount > 0) Text("全 ${card.episodeCount} 集", color = Color.White.copy(alpha = .85f), fontSize = 12.sp)
-            }
-            Button(onClick = onPlay, shape = RoundedCornerShape(50),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF1F1A17)),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                modifier = Modifier.heightIn(min = 44.dp).testTag("home_featured_play")) {
-                Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
-                Text("播放", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        val posterWidth = (maxWidth * .36f).coerceAtMost(120.dp)
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Cover(card.cover, card.title, Modifier.width(posterWidth).aspectRatio(DramaPosterRatio))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("今日推荐", color = AccentInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(card.title, color = Ink, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (card.episodeCount > 0) Text("全 ${card.episodeCount} 集", color = Muted, fontSize = 12.sp)
+                Button(onClick = onPlay, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 44.dp).testTag("home_featured_play")) {
+                    Icon(AppIcons.Play, null, Modifier.size(18.dp))
+                    Text("播放", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -159,7 +153,7 @@ private fun WarmContinueRail(entries: List<LibraryEntry>, onOpen: (LibraryEntry)
             Text("继续观看", fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
             TextButton(onClick = onHistory, modifier = Modifier.testTag("home_continue_history")) {
                 Text("全部", color = Muted, fontSize = 13.sp)
-                Icon(Icons.Outlined.ChevronRight, "查看本机观看历史", tint = Muted, modifier = Modifier.size(18.dp))
+                Icon(AppIcons.ChevronRight, "查看观看历史", tint = Muted, modifier = Modifier.size(18.dp))
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -168,11 +162,11 @@ private fun WarmContinueRail(entries: List<LibraryEntry>, onOpen: (LibraryEntry)
                     modifier = Modifier.width(250.dp).testTag(if (entry == entries.first()) "home_continue_play" else "home_continue_${entry.card.id}")) {
                     Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Cover(entry.card.cover, entry.card.title, Modifier.width(54.dp).height(72.dp))
+                        Cover(entry.card.cover, entry.card.title, Modifier.width(54.dp).aspectRatio(DramaPosterRatio))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(entry.card.title, color = Ink, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("看到第 ${entry.episodeIndex.coerceAtLeast(1)} 集 · ${catalogPosition(entry.positionMs)}",
+                            Text(entry.completedCaption ?: "看到第 ${entry.episodeIndex.coerceAtLeast(1)} 集 · ${catalogPosition(entry.positionMs)}",
                                 color = Muted, fontSize = 12.sp, maxLines = 1)
                             WatchProgress(entry)
                         }
@@ -210,6 +204,7 @@ internal fun CategoryScreen(state: HongguoUiState, model: HongguoViewModel) {
             item(key = "category_search", span = { GridItemSpan(maxLineSpan) }) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Box(Modifier.weight(1f)) { CatalogSearchEntry("搜索剧名或关键词", "category_search") { model.selectTab(AppTab.SEARCH) } }
+                    NewDramaCalendarEntryButton(model, "category_calendar")
                     RankEntryButton(model, "category_rank")
                 }
             }
@@ -224,7 +219,7 @@ internal fun CategoryScreen(state: HongguoUiState, model: HongguoViewModel) {
                 Surface(color = CardSurface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Tune, null, tint = Muted, modifier = Modifier.size(20.dp))
+                            Icon(AppIcons.Tune, null, tint = Muted, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(if (dirty) "筛选已更改，尚未应用" else "筛选条件", fontSize = 14.sp, lineHeight = 21.sp,
@@ -236,7 +231,7 @@ internal fun CategoryScreen(state: HongguoUiState, model: HongguoViewModel) {
                             }
                             TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("toggle_filters")) {
                                 Text(if (expanded) "收起" else "筛选", fontSize = 14.sp)
-                                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, modifier = Modifier.size(20.dp))
+                                Icon(if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore, null, modifier = Modifier.size(20.dp))
                             }
                         }
                         if (expanded) {
@@ -290,7 +285,7 @@ internal fun CatalogSearchEntry(placeholder: String, tag: String, onClick: () ->
         .clickable(role = Role.Button, onClick = onClick).heightIn(min = 38.dp)
         .testTag(tag).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.Search, null, tint = Muted, modifier = Modifier.size(24.dp))
+        Icon(AppIcons.Search, null, tint = Muted, modifier = Modifier.size(24.dp))
         Text(placeholder, color = Muted, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -321,36 +316,63 @@ private fun SelectorChip(label: String, selected: Boolean, tag: String, onClick:
 private fun CatalogGrid(
     feed: FeedState, tagPrefix: String, emptyTitle: String, emptyHint: String,
     onOpen: (DramaCard) -> Unit, onRefresh: () -> Unit, onMore: () -> Unit,
-    canLoadMore: Boolean = true, columns: Int = 0, skipLeading: Int = 0, header: LazyGridScope.() -> Unit,
+    canLoadMore: Boolean = true, columns: Int = 0, skipLeading: Int = 0,
+    feedTabs: (@Composable () -> Unit)? = null, header: LazyGridScope.() -> Unit,
 ) {
     val minimumCardWidth = if (LocalDensity.current.fontScale >= 1.5f) 184.dp else 148.dp
-    val grid = rememberLazyGridState()
-    LoadAheadEffect(feed, { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 },
-        { grid.layoutInfo.totalItemsCount }, canLoadMore, onMore)
-    LazyVerticalGrid(columns = if (columns > 0) GridCells.Fixed(columns) else GridCells.Adaptive(minimumCardWidth), state = grid,
-        modifier = Modifier.fillMaxSize().testTag("${tagPrefix}_results"),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp).plusNavClearance(),
-        horizontalArrangement = Arrangement.spacedBy(if (columns >= 3) 10.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        header()
-        if (feed.loading && feed.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { CatalogLoading("正在读取剧集…") }
-        if (feed.loaded && !feed.loading && feed.items.isEmpty() && feed.error == null) {
-            item(span = { GridItemSpan(maxLineSpan) }) { EmptyPrompt(emptyTitle, emptyHint) }
-        }
-        itemsIndexed(feed.items.drop(skipLeading), key = { _, card -> card.id }) { index, card ->
-            CatalogPoster(card, "${tagPrefix}_result_$index", tall = columns >= 3, Modifier.animateItem()) { onOpen(card) }
-        }
-        feed.error?.let { error ->
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                FailurePanel(error, if (canLoadMore && feed.items.isNotEmpty() && feed.hasMore) onMore else onRefresh, "${tagPrefix}_retry")
+    val wide = isWideLayout()
+    val portraitGrid = rememberLazyGridState()
+    val landscapeGrid = rememberLazyGridState()
+    val controlsGrid = rememberLazyGridState()
+    val grid = if (wide) landscapeGrid else portraitGrid
+    val resultColumns = if (wide) 2 else columns
+    val results: @Composable () -> Unit = {
+        LoadAheadEffect(feed, { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 },
+            { grid.layoutInfo.totalItemsCount }, canLoadMore, onMore)
+        LazyVerticalGrid(columns = if (resultColumns > 0) GridCells.Fixed(resultColumns) else GridCells.Adaptive(minimumCardWidth), state = grid,
+            modifier = Modifier.fillMaxSize().testTag("${tagPrefix}_results"),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp).plusNavClearance(),
+            horizontalArrangement = Arrangement.spacedBy(if (resultColumns >= 3) 10.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!wide) {
+                header()
+                if (feedTabs != null) item(key = "home_feeds", span = { GridItemSpan(maxLineSpan) }) { feedTabs() }
+            }
+            if (feed.loading && feed.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { CatalogLoading("正在读取剧集…") }
+            if (feed.loaded && !feed.loading && feed.items.isEmpty() && feed.error == null) {
+                item(span = { GridItemSpan(maxLineSpan) }) { EmptyPrompt(emptyTitle, emptyHint) }
+            }
+            itemsIndexed(feed.items.drop(skipLeading), key = { _, card -> card.id }) { index, card ->
+                CatalogPoster(card, "${tagPrefix}_result_$index", tall = resultColumns >= 3, Modifier.animateItem()) { onOpen(card) }
+            }
+            feed.error?.let { error ->
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    FailurePanel(error, if (canLoadMore && feed.items.isNotEmpty() && feed.hasMore) onMore else onRefresh, "${tagPrefix}_retry")
+                }
+            }
+            if (feed.hasMore && feed.items.isNotEmpty() && feed.error == null) item(span = { GridItemSpan(maxLineSpan) }) {
+                if (canLoadMore) LoadAheadFooter("${tagPrefix}_load_more")
+                else Text("请先应用新的筛选条件", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 12.sp)
+            }
+            if (!feed.loading && !feed.hasMore && feed.items.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                Text("已经到底了", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 12.sp)
             }
         }
-        if (feed.hasMore && feed.items.isNotEmpty() && feed.error == null) item(span = { GridItemSpan(maxLineSpan) }) {
-            if (canLoadMore) LoadAheadFooter("${tagPrefix}_load_more")
-            else Text("请先应用新的筛选条件", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 12.sp)
+    }
+    if (wide) {
+        // Each pane owns its lazy grid. Keep the home feed controls above the posters while they scroll.
+        Row(Modifier.fillMaxSize()) {
+            LazyVerticalGrid(columns = GridCells.Fixed(1), state = controlsGrid,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp), content = header)
+            Box(Modifier.width(1.dp).fillMaxHeight().background(Muted.copy(alpha = .16f)))
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                if (feedTabs != null) Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp)) { feedTabs() }
+                Box(Modifier.weight(1f)) { results() }
+            }
         }
-        if (!feed.loading && !feed.hasMore && feed.items.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-            Text("已经到底了", Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Muted, fontSize = 12.sp)
-        }
+    } else {
+        results()
     }
 }
 
@@ -358,7 +380,7 @@ private fun CatalogGrid(
 private fun CatalogPoster(card: DramaCard, tag: String, tall: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Column(modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).testTag(tag),
         verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Cover(card.cover, card.title, Modifier.fillMaxWidth().aspectRatio(if (tall) .75f else .95f)
+        Cover(card.cover, card.title, Modifier.fillMaxWidth().aspectRatio(DramaPosterRatio)
             .clip(RoundedCornerShape(if (tall) 12.dp else 16.dp)))
         Text(card.title, color = Ink, fontSize = if (tall) 13.sp else 14.sp, lineHeight = if (tall) 18.sp else 20.sp,
             fontWeight = FontWeight.Medium, maxLines = if (tall) 2 else 1, overflow = TextOverflow.Ellipsis)

@@ -38,12 +38,23 @@ object PhoneLogin {
         require(number.matches(Regex("1[3-9][0-9]{9}"))) { "请输入有效手机号" }
         return format("86", number)
     }
+
+    fun mask(formatted: String): String {
+        val parts = formatted.trim().split(Regex("\\s+"), limit = 2)
+        val country = if (parts.size == 2 && parts[0].startsWith("+")) parts[0] else "+86"
+        val digits = parts.last()
+        val body = when {
+            digits.length >= 7 -> digits.take(3) + "****" + digits.takeLast(4)
+            digits.length >= 5 -> digits.take(2) + "****" + digits.takeLast(2)
+            else -> return "你的手机"
+        }
+        return if (country == "+86") body else "$country $body"
+    }
 }
 
 /**
  * SMS login over the official App's passport channel; the website channel now demands a slider before sending.
- * One instance is one login attempt. Nothing here solves a platform verification: a slider request is reported as
- * [PhoneLogin.Failure.needsWebsite] so the user can pass it on the official page.
+ * One instance is one login attempt. A slider request stops the attempt with [PhoneLogin.Failure.needsWebsite].
  *
  * The verification tries the passport's login endpoints in order with the same code, because the endpoint that
  * accepts a signed-out session is not declared anywhere. It stops at the first definite answer. The user can never
@@ -63,7 +74,8 @@ internal class AppPhoneLogin(http: OkHttpClient, private val base: HttpUrl = PAS
 
     fun send(number: String): PhoneLogin.Sent {
         check(clock() >= nextSmsAt) { "请等待短信冷却后再试" }
-        mobile = PhoneLogin.parse(number).removePrefix("+86 ")
+        val formatted = PhoneLogin.parse(number)
+        mobile = formatted.removePrefix("+86 ")
         sent = false
         ticket = ""
         cookies.clear()
@@ -75,9 +87,7 @@ internal class AppPhoneLogin(http: OkHttpClient, private val base: HttpUrl = PAS
         val retry = data.optInt("retry_time", 60).coerceIn(1, 3600)
         nextSmsAt = clock() + retry * 1000L
         sent = true
-        val digits = mobile.substringAfter(' ')
-        val masked = if (digits.length >= 7) digits.take(3) + "****" + digits.takeLast(4) else "你的手机"
-        return PhoneLogin.Sent(masked, retry)
+        return PhoneLogin.Sent(PhoneLogin.mask(formatted), retry)
     }
 
     fun verify(code: String): AccountCredentials {
@@ -118,12 +128,12 @@ internal class AppPhoneLogin(http: OkHttpClient, private val base: HttpUrl = PAS
         val verification = data.has(VERIFY_FIELD)
         val captcha = data.str("captcha").isNotBlank()
         val needsWebsite = verification || captcha || code == 1105
-        val message = if (verification) "红果要求完成滑块验证，请到官网登录页面完成"
-            else if (captcha) "红果要求额外验证，请到官网登录页面完成"
+        val message = if (verification) "红果要求完成滑块验证，本次登录未完成"
+            else if (captcha) "红果要求额外验证，本次登录未完成"
             else when (code) {
                 1102, 1202 -> "验证码有误，请检查后重新输入"
                 1103, 1104 -> "验证码已失效，请重新获取后再试"
-                1105 -> "红果要求额外验证，请到官网登录页面完成"
+                1105 -> "红果要求额外验证，本次登录未完成"
                 1106, 1107 -> "请求过于频繁，请稍后再试"
                 1203 -> "错误次数过多或验证码已过期，请重新获取验证码"
                 else -> "手机号登录失败，请稍后重试"
