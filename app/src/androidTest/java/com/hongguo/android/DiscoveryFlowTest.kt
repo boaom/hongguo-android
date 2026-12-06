@@ -88,6 +88,10 @@ class HomeChannelsTest {
                     AppThemeStyle.WARM -> HomeScreen(state, model)
                     AppThemeStyle.IMMERSIVE -> ImmersiveHome(state, model)
                     AppThemeStyle.CARDS -> CardsHome(state, model)
+                    AppThemeStyle.PLAYBILL -> PlaybillHome(state, model)
+                    AppThemeStyle.GAZETTE -> GazetteHome(state, model)
+                    AppThemeStyle.RAIL -> RailHome(state, model)
+                    AppThemeStyle.INK -> InkHome(state, model)
                 }
             }
         }
