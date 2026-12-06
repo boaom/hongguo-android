@@ -332,7 +332,7 @@ public final class AppSource {
         private final boolean backoff;
 
         PlaybackRejectedException(String message) { this(message, false); }
-        private PlaybackRejectedException(String message, boolean backoff) { super(message); this.backoff = backoff; }
+        PlaybackRejectedException(String message, boolean backoff) { super(message); this.backoff = backoff; }
 
         private void forgetRejectedIdentity(PlaybackDevice.Identity identity) {
             if (!backoff) PLAYBACK_IDENTITY.compareAndSet(identity, null);
@@ -376,7 +376,7 @@ public final class AppSource {
         }
     }
 
-    private static void checkPlaybackBusinessRejection(Map<String, Object> reply) {
+    static void checkPlaybackBusinessRejection(Map<String, Object> reply) {
         int code = Json.optInt(reply.containsKey("code") ? reply.get("code") : reply.get("Code"), 0);
         if (code == 1003 || code == 101144 || code == 110001 || code == 110002)
             throw new PlaybackRejectedException("播放服务拒绝请求（错误码 " + code + "），请稍后重试");
