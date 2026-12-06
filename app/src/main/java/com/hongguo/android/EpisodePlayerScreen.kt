@@ -1127,16 +1127,6 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 }, onDismiss = { showQuality = false }, itemMinHeight = 48.dp)
         }
 
-        val qAnchor = qualityAnchor
-        if (showQuality && !chromeHidden && qAnchor != null) PlaybackOptionPicker(
-            state.playbackQuality, PlaybackQualities, qAnchor, playerOrigin,
-            tag = "player_quality", optionName = "清晰度", label = { it.ifEmpty { "自动" } },
-            onSelect = { quality ->
-                val player = playback.player.takeIf { activeVideo != null }
-                model.setPlaybackQuality(quality, player?.currentPosition ?: -1L,
-                    player?.playWhenReady ?: state.resumePlayWhenReady)
-                showQuality = false
-            }, onDismiss = { showQuality = false })
 
         PlayerSidePanel(visible = landscape && showEpisodes, onDismiss = { showEpisodes = false }, tag = "player_episode_panel") {
             EpisodeChooser(detail, selected, Modifier.weight(1f)) { index ->

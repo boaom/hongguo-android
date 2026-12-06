@@ -236,6 +236,7 @@ internal val CardsPalette = HongguoPalette(
 
 /** 红果场刊: paper ground, ink type and a vermilion seal accent. */
 internal val PlaybillPalette = HongguoPalette(
+    accountHeroStart = Color(0xFFB9371E), accountHeroEnd = Color(0xFF8D2616), accountHeroGlow = Color(0x47FFD6B2),
     isDark = false,
     accent = Color(0xFFC94426), onAccent = Color.White,
     accentText = Color(0xFFA93A20), accentBorder = Color(0xFFE6B6A5), softAccent = Color(0xFFF7E8DC),
@@ -251,6 +252,7 @@ internal val PlaybillPalette = HongguoPalette(
 )
 
 internal val PlaybillDarkPalette = HongguoPalette(
+    accountHeroStart = Color(0xFF5B2317), accountHeroEnd = Color(0xFF331712), accountHeroGlow = Color(0x3DFF9B7A),
     isDark = true,
     accent = Color(0xFFC94426), onAccent = Color.White,
     accentText = Color(0xFFFF9B76), accentBorder = Color(0xFF6E4433), softAccent = Color(0xFF33241B),
@@ -267,6 +269,7 @@ internal val PlaybillDarkPalette = HongguoPalette(
 
 /** 红果小报: newsprint ground, ink columns and a vermilion kicker. */
 internal val GazettePalette = HongguoPalette(
+    accountHeroStart = Color(0xFFA9301F), accountHeroEnd = Color(0xFF7E1D14), accountHeroGlow = Color(0x47FFD0C4),
     isDark = false,
     accent = Color(0xFFC0392B), onAccent = Color.White,
     accentText = Color(0xFFA93A20), accentBorder = Color(0xFFE0B9AC), softAccent = Color(0xFFF7EDE0),
@@ -282,6 +285,7 @@ internal val GazettePalette = HongguoPalette(
 )
 
 internal val GazetteDarkPalette = HongguoPalette(
+    accountHeroStart = Color(0xFF4E1D18), accountHeroEnd = Color(0xFF241211), accountHeroGlow = Color(0x3DF08A7A),
     isDark = true,
     accent = Color(0xFFC0392B), onAccent = Color.White,
     accentText = Color(0xFFF08A7A), accentBorder = Color(0xFF5E3A32), softAccent = Color(0xFF2E211C),
@@ -298,6 +302,7 @@ internal val GazetteDarkPalette = HongguoPalette(
 
 /** 集刻度 RAIL：冷中性底，红色只用于「你在哪 / 现在做什么」。 */
 internal val RailPalette = HongguoPalette(
+    accountHeroStart = Color(0xFFB00D28), accountHeroEnd = Color(0xFF7A0A1D), accountHeroGlow = Color(0x47FFC4CC),
     isDark = false,
     accent = Color(0xFFC8102E), onAccent = Color.White,
     accentText = Color(0xFFB00D28), accentBorder = Color(0xFFF0C4CB), softAccent = Color(0xFFFDECEF),
@@ -313,6 +318,7 @@ internal val RailPalette = HongguoPalette(
 )
 
 internal val RailDarkPalette = HongguoPalette(
+    accountHeroStart = Color(0xFF4A1620), accountHeroEnd = Color(0xFF210F14), accountHeroGlow = Color(0x3DFF8C99),
     isDark = true,
     accent = Color(0xFFD81E32), onAccent = Color.White,
     accentText = Color(0xFFFF8C99), accentBorder = Color(0xFF4A2229), softAccent = Color(0xFF2A1519),
@@ -329,6 +335,7 @@ internal val RailDarkPalette = HongguoPalette(
 
 /** 墨青 INK：集刻度同版面，冷青绿调，克制不抢戏。 */
 internal val InkPalette = HongguoPalette(
+    accountHeroStart = Color(0xFF1A5F5C), accountHeroEnd = Color(0xFF123F3D), accountHeroGlow = Color(0x47B8F0EA),
     isDark = false,
     accent = Color(0xFF1F6F6B), onAccent = Color.White,
     accentText = Color(0xFF1C5450), accentBorder = Color(0xFFDCE9E7), softAccent = Color(0xFFE3F1EF),
@@ -344,6 +351,7 @@ internal val InkPalette = HongguoPalette(
 )
 
 internal val InkDarkPalette = HongguoPalette(
+    accountHeroStart = Color(0xFF173D3B), accountHeroEnd = Color(0xFF0E2423), accountHeroGlow = Color(0x3D4FB8B2),
     isDark = true,
     accent = Color(0xFF1F6F6B), onAccent = Color.White,
     accentText = Color(0xFF4FB8B2), accentBorder = Color(0xFF264340), softAccent = Color(0xFF1A3330),

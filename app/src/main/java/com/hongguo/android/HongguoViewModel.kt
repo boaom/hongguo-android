@@ -78,8 +78,6 @@ data class FeedState(
     val loaded: Boolean = false,
 )
 
-internal val PlaybackQualities = listOf("", "480p", "720p", "1080p")
-
 data class HongguoUiState(
     val tab: AppTab = AppTab.HOME,
     val accountPageVisit: Long = 0,

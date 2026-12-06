@@ -39,6 +39,17 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -100,6 +111,8 @@ internal fun MyScreen(
     accountSignedIn: Boolean = false,
 ) {
     val openSettings = { model.selectTab(AppTab.SETTINGS) }
+    // 上游签名改为 onOpenAccountSection；本地各主题「我的」页仍用 onAccount 入口。
+    val onAccount = { model.selectTab(AppTab.ACCOUNT) }
     val openAbout = { model.selectTab(AppTab.ABOUT) }
     val openLocalFavorites = { model.selectTab(AppTab.LOCAL_FAVORITES) }
 
@@ -1047,6 +1060,9 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                         .selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val chipSelectedBg = SoftOrange
+                    val chipIdleBg = Canvas
+                    val chipSelectedBorder = Orange
                     PlaybackQualities.forEach { quality ->
                         val selected = state.playbackQuality == quality
                         val label = playbackQualityLabel(quality)
@@ -1057,10 +1073,10 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                                 .weight(1f)
                                 .heightIn(min = 40.dp)
                                 .clip(chipShape)
-                                .background(if (selected) SoftOrange else Canvas)
+                                .background(if (selected) chipSelectedBg else chipIdleBg)
                                 .border(
                                     width = 1.dp,
-                                    color = if (selected) Orange else Color.Transparent,
+                                    color = if (selected) chipSelectedBorder else Color.Transparent,
                                     shape = chipShape,
                                 )
                                 .selectable(selected = selected, role = Role.RadioButton) {

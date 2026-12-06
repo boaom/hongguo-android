@@ -649,7 +649,7 @@ internal fun PlaybillMine(state: HongguoUiState, model: HongguoViewModel, update
                     model.selectTab(AppTab.LOCAL_FAVORITES)
                 }
                 PlaybillStat("观演记录", "${state.history.size}", Modifier.weight(1f).testTag("my_history")) {
-                    model.openPlayHistory(local = true)
+                    model.openPlayHistory()
                 }
                 PlaybillStat("账号云片单", "查阅", Modifier.weight(1f).testTag("my_cloud")) {
                     model.selectTab(AppTab.FAVORITES); model.selectLibrarySource(true)
