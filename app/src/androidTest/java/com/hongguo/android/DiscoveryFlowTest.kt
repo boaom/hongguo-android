@@ -90,8 +90,6 @@ class HomeChannelsTest {
                     AppThemeStyle.CARDS -> CardsHome(state, model)
                     AppThemeStyle.PLAYBILL -> PlaybillHome(state, model)
                     AppThemeStyle.GAZETTE -> GazetteHome(state, model)
-                    AppThemeStyle.RAIL -> RailHome(state, model)
-                    AppThemeStyle.INK -> InkHome(state, model)
                 }
             }
         }

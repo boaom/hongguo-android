@@ -72,8 +72,8 @@ class ThemeSettingsFlowTest {
                 }
             } finally { compose.runOnIdle { store.clear() } }
 
-            compose.onNodeWithTag("theme_option_rail").performScrollTo().performClick()
-            compose.runOnIdle { assertEquals(AppThemeStyle.RAIL, model.state.value.themeStyle) }
+            compose.onNodeWithTag("theme_option_gazette").performScrollTo().performClick()
+            compose.runOnIdle { assertEquals(AppThemeStyle.GAZETTE, model.state.value.themeStyle) }
 
             pressBack()
             compose.onNodeWithTag("settings_screen").assertExists()

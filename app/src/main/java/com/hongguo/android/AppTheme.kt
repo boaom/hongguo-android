@@ -46,9 +46,7 @@ enum class AppThemeStyle(val key: String, val label: String, val summary: String
     IMMERSIVE("immersive", "沉浸暗场", "竖屏沉浸布局：首页上下滑动刷剧，剧场看榜单，追剧页接着看。"),
     CARDS("cards", "内容卡片", "卡片式布局：频道切换、热度榜和双列瀑布流，信息更紧凑。"),
     PLAYBILL("playbill", "红果场刊", "纸面场刊布局：报头、今晚首演和编号剧目目录，像一份每晚更新的场刊。"),
-    GAZETTE("gazette", "红果小报", "新闻纸版面：双栏头条、新剧速递和黑底剧目榜，像一份每天出版的剧报。"),
-    RAIL("rail", "集刻度", "按集组织的版面：一条刻度尺读完 80 集的进度，追更页一眼看出还剩多少。"),
-    INK("ink", "墨青", "集刻度同款版面换上冷静的墨青色调，少了红的张力，多一分沉稳。");
+    GAZETTE("gazette", "红果小报", "新闻纸版面：双栏头条、新剧速递和黑底剧目榜，像一份每天出版的剧报。");
 
     companion object {
         fun fromKey(key: String?): AppThemeStyle = entries.firstOrNull { it.key == key } ?: IMMERSIVE
@@ -300,80 +298,12 @@ internal val GazetteDarkPalette = HongguoPalette(
     statusBlue = Color(0xFF74A8FF), statusBlueSoft = Color(0xFF1C293D),
 )
 
-/** 集刻度 RAIL：冷中性底，红色只用于「你在哪 / 现在做什么」。 */
-internal val RailPalette = HongguoPalette(
-    accountHeroStart = Color(0xFFB00D28), accountHeroEnd = Color(0xFF7A0A1D), accountHeroGlow = Color(0x47FFC4CC),
-    isDark = false,
-    accent = Color(0xFFC8102E), onAccent = Color.White,
-    accentText = Color(0xFFB00D28), accentBorder = Color(0xFFF0C4CB), softAccent = Color(0xFFFDECEF),
-    ink = Color(0xFF16181B), muted = Color(0xFF63676D),
-    canvas = Color(0xFFF3F4F6), cream = Color(0xFFE9EAEE), line = Color(0xFFE2E4E8), card = Color(0xFFFFFFFF),
-    navMuted = Color(0xFF63676D), navDivider = Color(0xFFE2E4E8),
-    noticeBackground = Color(0xFFFDECEF), noticeText = Color(0xFFB00D28),
-    accountCardStart = Color(0xFFFFFFFF), accountCardEnd = Color(0xFFF3F4F6),
-    accountCardBorder = Color(0xFFE2E4E8), accountCardGlow = Color(0x17C8102E),
-    statusOk = Color(0xFF1E8E5A), statusOkSoft = Color(0xFFE6F6EE),
-    statusWarn = Color(0xFFC77700), statusWarnSoft = Color(0xFFFFF4E0),
-    statusBlue = Color(0xFF2F6FD6), statusBlueSoft = Color(0xFFEAF1FD),
-)
-
-internal val RailDarkPalette = HongguoPalette(
-    accountHeroStart = Color(0xFF4A1620), accountHeroEnd = Color(0xFF210F14), accountHeroGlow = Color(0x3DFF8C99),
-    isDark = true,
-    accent = Color(0xFFD81E32), onAccent = Color.White,
-    accentText = Color(0xFFFF8C99), accentBorder = Color(0xFF4A2229), softAccent = Color(0xFF2A1519),
-    ink = Color(0xFFF3F4F6), muted = Color(0xFFA0A4AB),
-    canvas = Color(0xFF0F1113), cream = Color(0xFF17191C), line = Color(0xFF262A2E), card = Color(0xFF17191C),
-    navMuted = Color(0xFFA0A4AB), navDivider = Color(0xFF262A2E),
-    noticeBackground = Color(0xFF2A1519), noticeText = Color(0xFFFF7A89),
-    accountCardStart = Color(0xFF17191C), accountCardEnd = Color(0xFF0F1113),
-    accountCardBorder = Color(0xFF262A2E), accountCardGlow = Color(0x1CFF8C99),
-    statusOk = Color(0xFF4FD18B), statusOkSoft = Color(0xFF1B3326),
-    statusWarn = Color(0xFFF6B94E), statusWarnSoft = Color(0xFF362A16),
-    statusBlue = Color(0xFF74A8FF), statusBlueSoft = Color(0xFF1C293D),
-)
-
-/** 墨青 INK：集刻度同版面，冷青绿调，克制不抢戏。 */
-internal val InkPalette = HongguoPalette(
-    accountHeroStart = Color(0xFF1A5F5C), accountHeroEnd = Color(0xFF123F3D), accountHeroGlow = Color(0x47B8F0EA),
-    isDark = false,
-    accent = Color(0xFF1F6F6B), onAccent = Color.White,
-    accentText = Color(0xFF1C5450), accentBorder = Color(0xFFDCE9E7), softAccent = Color(0xFFE3F1EF),
-    ink = Color(0xFF17302E), muted = Color(0xFF4C5B59),
-    canvas = Color(0xFFFCFBFA), cream = Color(0xFFF2F8F7), line = Color(0xFFDCE9E7), card = Color(0xFFFFFFFF),
-    navMuted = Color(0xFF4C5B59), navDivider = Color(0xFFDCE9E7),
-    noticeBackground = Color(0xFFE3F1EF), noticeText = Color(0xFF1C5450),
-    accountCardStart = Color(0xFFFFFFFF), accountCardEnd = Color(0xFFF2F8F7),
-    accountCardBorder = Color(0xFFDCE9E7), accountCardGlow = Color(0x171F6F6B),
-    statusOk = Color(0xFF1E8E5A), statusOkSoft = Color(0xFFE6F6EE),
-    statusWarn = Color(0xFFC77700), statusWarnSoft = Color(0xFFFFF4E0),
-    statusBlue = Color(0xFF2F6FD6), statusBlueSoft = Color(0xFFEAF1FD),
-)
-
-internal val InkDarkPalette = HongguoPalette(
-    accountHeroStart = Color(0xFF173D3B), accountHeroEnd = Color(0xFF0E2423), accountHeroGlow = Color(0x3D4FB8B2),
-    isDark = true,
-    accent = Color(0xFF1F6F6B), onAccent = Color.White,
-    accentText = Color(0xFF4FB8B2), accentBorder = Color(0xFF264340), softAccent = Color(0xFF1A3330),
-    ink = Color(0xFFEAF4F3), muted = Color(0xFF9DB5B2),
-    canvas = Color(0xFF101817), cream = Color(0xFF17201F), line = Color(0xFF223130), card = Color(0xFF17201F),
-    navMuted = Color(0xFF9DB5B2), navDivider = Color(0xFF223130),
-    noticeBackground = Color(0xFF1A3330), noticeText = Color(0xFF8FE0D8),
-    accountCardStart = Color(0xFF192927), accountCardEnd = Color(0xFF122220),
-    accountCardBorder = Color(0xFF264340), accountCardGlow = Color(0x1C4FB8B2),
-    statusOk = Color(0xFF4FD18B), statusOkSoft = Color(0xFF1B3326),
-    statusWarn = Color(0xFFF6B94E), statusWarnSoft = Color(0xFF362A16),
-    statusBlue = Color(0xFF74A8FF), statusBlueSoft = Color(0xFF1C293D),
-)
-
 internal fun AppThemeStyle.palette(dark: Boolean = this == AppThemeStyle.IMMERSIVE): HongguoPalette = when (this) {
     AppThemeStyle.WARM -> if (dark) WarmDarkPalette else WarmPalette
     AppThemeStyle.IMMERSIVE -> if (dark) ImmersivePalette else ImmersiveLightPalette
     AppThemeStyle.CARDS -> if (dark) CardsDarkPalette else CardsPalette
     AppThemeStyle.PLAYBILL -> if (dark) PlaybillDarkPalette else PlaybillPalette
     AppThemeStyle.GAZETTE -> if (dark) GazetteDarkPalette else GazettePalette
-    AppThemeStyle.RAIL -> if (dark) RailDarkPalette else RailPalette
-    AppThemeStyle.INK -> if (dark) InkDarkPalette else InkPalette
 }
 
 // Default is WarmPalette, used only if read outside HongguoTheme (e.g. a screen that
@@ -420,7 +350,7 @@ internal val StatusBlueSoft: Color @Composable @ReadOnlyComposable get() = Local
  * lighter [HongguoPalette.accentText] on dark: the brand red is under 4.5:1 on a near-black bar.
  */
 internal fun HongguoPalette.navigationActiveColor(style: AppThemeStyle): Color = when (style) {
-    AppThemeStyle.RAIL, AppThemeStyle.INK, AppThemeStyle.WARM -> if (isDark) accentText else accent
+    AppThemeStyle.WARM -> if (isDark) accentText else accent
     AppThemeStyle.IMMERSIVE, AppThemeStyle.CARDS, AppThemeStyle.PLAYBILL, AppThemeStyle.GAZETTE -> ink
 }
 
@@ -431,8 +361,8 @@ internal fun HongguoPalette.navigationActiveColor(style: AppThemeStyle): Color =
  */
 internal val AppThemeStyle.detailPictureUnderStatusBar: Boolean get() = when (this) {
     AppThemeStyle.IMMERSIVE, AppThemeStyle.CARDS -> true
-    // 暖白精修's header runs on into the status bar's color; 场刊 and 小报 are paper sheets; 集刻度 opens on a title row.
-    AppThemeStyle.WARM, AppThemeStyle.PLAYBILL, AppThemeStyle.GAZETTE, AppThemeStyle.RAIL, AppThemeStyle.INK -> false
+    // 暖白精修's header runs on into the status bar's color; 场刊 and 小报 are paper sheets.
+    AppThemeStyle.WARM, AppThemeStyle.PLAYBILL, AppThemeStyle.GAZETTE -> false
 }
 
 private val LightNavigationScrim = android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF)

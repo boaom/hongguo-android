@@ -191,16 +191,6 @@ internal fun navTabs(style: AppThemeStyle): List<AppNavTab> = when (style) {
         AppNavTab(AppTab.CATEGORY, "检索", AppIcons.Explore, AppIcons.ExploreFilled),
         AppNavTab(AppTab.FAVORITES, "剪存", AppIcons.VideoLibrary, AppIcons.VideoLibraryFilled),
         AppNavTab(AppTab.MINE, "我的", AppIcons.Person, AppIcons.PersonFilled))
-    AppThemeStyle.RAIL -> listOf(
-        AppNavTab(AppTab.HOME, "今晚", AppIcons.Home, AppIcons.HomeFilled),
-        AppNavTab(AppTab.CATEGORY, "发现", AppIcons.Explore, AppIcons.ExploreFilled),
-        AppNavTab(AppTab.FAVORITES, "追更", AppIcons.VideoLibrary, AppIcons.VideoLibraryFilled),
-        AppNavTab(AppTab.MINE, "我的", AppIcons.Person, AppIcons.PersonFilled))
-    AppThemeStyle.INK -> listOf(
-        AppNavTab(AppTab.HOME, "首页", AppIcons.Home, AppIcons.HomeFilled),
-        AppNavTab(AppTab.CATEGORY, "发现", AppIcons.Explore, AppIcons.ExploreFilled),
-        AppNavTab(AppTab.FAVORITES, "追更", AppIcons.VideoLibrary, AppIcons.VideoLibraryFilled),
-        AppNavTab(AppTab.MINE, "我的", AppIcons.Person, AppIcons.PersonFilled))
 }
 
 /**
