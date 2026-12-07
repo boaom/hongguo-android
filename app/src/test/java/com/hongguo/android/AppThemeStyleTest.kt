@@ -11,7 +11,7 @@ import org.junit.Test
 class AppThemeStyleTest {
     @Test
     fun persistedKeysAreStableAndUnknownFallsBackToImmersive() {
-        assertEquals(listOf("warm", "immersive", "cards", "playbill", "gazette", "rail", "ink"), AppThemeStyle.entries.map { it.key })
+        assertEquals(listOf("warm", "immersive", "cards", "playbill", "gazette"), AppThemeStyle.entries.map { it.key })
         AppThemeStyle.entries.forEach { assertEquals(it, AppThemeStyle.fromKey(it.key)) }
         assertEquals(AppThemeStyle.IMMERSIVE, AppThemeStyle.fromKey(null))
         assertEquals(AppThemeStyle.IMMERSIVE, AppThemeStyle.fromKey("removed-style"))
