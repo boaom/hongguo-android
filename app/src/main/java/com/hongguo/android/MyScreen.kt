@@ -39,17 +39,6 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.PrivacyTip
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,14 +78,6 @@ import com.hongguo.tv.DisplayMode
 import com.hongguo.tv.TvMode
 import com.hongguo.tv.findActivity
 import kotlinx.coroutines.launch
-import androidx.compose.material.icons.outlined.PrivacyTip
-import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.MaterialTheme
 
 @Composable
 internal fun MyScreen(
@@ -111,43 +92,30 @@ internal fun MyScreen(
     accountSignedIn: Boolean = false,
 ) {
     val openSettings = { model.selectTab(AppTab.SETTINGS) }
-    // 上游签名改为 onOpenAccountSection；本地各主题「我的」页仍用 onAccount 入口。
-    val onAccount = { model.selectTab(AppTab.ACCOUNT) }
     val openAbout = { model.selectTab(AppTab.ABOUT) }
-    val openLocalFavorites = { model.selectTab(AppTab.LOCAL_FAVORITES) }
 
     // 主题各自的「我的」页（上游统一布局作为默认分支）
+    val onThemeAccount = { onOpenAccountSection(AccountSection.FAVORITES) }
     when (state.themeStyle) {
-        AppThemeStyle.IMMERSIVE -> {
-            ImmersiveMine(state, model, updateState, updateModel, accountName, accountStatus, accountAvatar, onAccount, openSettings) { model.selectTab(AppTab.THEME_STYLE) }
-            return
-        }
-        AppThemeStyle.CARDS -> {
-            CardsMine(state, model, updateState, updateModel, accountName, accountStatus, accountAvatar, onAccount, openSettings)
-            return
-        }
         AppThemeStyle.PLAYBILL -> {
-            PlaybillMine(state, model, updateState, updateModel, accountName, accountStatus, accountAvatar, onAccount, openSettings)
+            PlaybillMine(state, model, updateState, updateModel, accountName, accountStatus, accountAvatar, onThemeAccount, openSettings)
             return
         }
         AppThemeStyle.RAIL -> {
-            RailMine(
-                state = state, model = model, updateState = updateState, updateModel = updateModel,
+            RailMine(state = state, model = model, updateState = updateState, updateModel = updateModel,
                 accountName = accountName, accountStatus = accountStatus, accountAvatar = accountAvatar,
-                onAccount = onAccount, openSettings = openSettings,
-            )
+                onAccount = onThemeAccount, openSettings = openSettings)
             return
         }
         AppThemeStyle.INK -> {
-            InkMine(
-                state = state, model = model, updateState = updateState, updateModel = updateModel,
+            InkMine(state = state, model = model, updateState = updateState, updateModel = updateModel,
                 accountName = accountName, accountStatus = accountStatus, accountAvatar = accountAvatar,
-                onAccount = onAccount, openSettings = openSettings,
-            )
+                onAccount = onThemeAccount, openSettings = openSettings)
             return
         }
-        else -> Unit // WARM / GAZETTE 走上游统一布局
+        else -> Unit // IMMERSIVE / CARDS / WARM / GAZETTE 走上游统一布局
     }
+    val openLocalFavorites = { model.selectTab(AppTab.LOCAL_FAVORITES) }
 
     val navClearance = LocalNavClearance.current
     val accountCard: @Composable () -> Unit = {
@@ -1060,9 +1028,6 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                         .selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val chipSelectedBg = SoftOrange
-                    val chipIdleBg = Canvas
-                    val chipSelectedBorder = Orange
                     PlaybackQualities.forEach { quality ->
                         val selected = state.playbackQuality == quality
                         val label = playbackQualityLabel(quality)
@@ -1073,10 +1038,10 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                                 .weight(1f)
                                 .heightIn(min = 40.dp)
                                 .clip(chipShape)
-                                .background(if (selected) chipSelectedBg else chipIdleBg)
+                                .background(if (selected) SoftOrange else Canvas)
                                 .border(
                                     width = 1.dp,
-                                    color = if (selected) chipSelectedBorder else Color.Transparent,
+                                    color = if (selected) Orange else Color.Transparent,
                                     shape = chipShape,
                                 )
                                 .selectable(selected = selected, role = Role.RadioButton) {
@@ -1859,6 +1824,49 @@ internal fun AboutSoftwareScreen(
     }
 }
 
+@Composable
+internal fun ThemeOption(
+    style: AppThemeStyle,
+    selected: Boolean,
+    modifier: Modifier,
+    previewDark: Boolean? = null,
+    onSelect: () -> Unit,
+) {
+    val ring = if (selected) Orange else Color.Transparent
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .semantics { contentDescription = "${style.label}主题" }
+            .testTag("theme_option_${style.key}")
+            .border(2.dp, ring, RoundedCornerShape(16.dp))
+            .background(Canvas)
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ThemePreview(style, previewDark)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        ) {
+            if (selected) Box(Modifier.size(18.dp).clip(CircleShape).background(Orange), Alignment.Center) {
+                Icon(AppIcons.Check, null, Modifier.size(13.dp), tint = OnOrange)
+            } else Box(Modifier.size(18.dp).padding(1.dp).border(2.dp, Muted, CircleShape))
+            Text(
+                text = style.label,
+                color = Ink,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+    }
+}
 
 private val PreviewTones = listOf(
     Color(0xFF7B3B2C), Color(0xFF8A4F62), Color(0xFF5B4636), Color(0xFF3E4A61),
@@ -1968,7 +1976,8 @@ private fun ThemePreview(style: AppThemeStyle, dark: Boolean?) {
                 Spacer(Modifier.weight(1f))
                 PreviewNav(p)
             }
-            else -> Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // 场刊 / 小报：纸面报头 + 目录行
+            AppThemeStyle.PLAYBILL, AppThemeStyle.GAZETTE -> Column(Modifier.fillMaxSize().padding(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.fillMaxWidth().height(7.dp).clip(CircleShape).background(p.cream))
                 Box(Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(4.dp)).background(PreviewTones[5]))
                 Spacer(Modifier.weight(1f))
@@ -2146,195 +2155,4 @@ internal fun AccountAvatarImage(url: String?) {
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
     )
-}
-
-
-@Composable
-private fun ImmersiveMine(state: HongguoUiState, model: HongguoViewModel, updateState: UpdateUiState, updateModel: UpdateViewModel,
-                          accountName: String?, accountStatus: String, accountAvatar: String?, onAccount: () -> Unit,
-                          openSettings: () -> Unit, openTheme: () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().testTag("my_screen").padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(0.dp).plusNavClearance(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(top = 20.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onAccount)
-                .testTag("my_account_card").padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.size(64.dp).clip(CircleShape).background(Cream), Alignment.Center) {
-                    Icon(Icons.Outlined.PersonOutline, null, Modifier.size(32.dp), tint = Ink)
-                    AccountAvatarImage(accountAvatar)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(accountName ?: "登录红果账号", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(accountStatus, color = Muted, fontSize = 13.sp)
-                }
-                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(22.dp), tint = Muted)
-            }
-        }
-        item {
-            Surface(color = CardSurface, shape = RoundedCornerShape(16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                    listOf(
-                        Triple(Icons.Outlined.History, "历史 ${state.history.size}") { model.selectTab(AppTab.HISTORY) },                        Triple(Icons.Outlined.StarBorder, "追剧 ${state.favorites.size}") { model.selectTab(AppTab.FAVORITES) },
-                        Triple(Icons.Outlined.CloudQueue, "云片单") { model.selectTab(AppTab.FAVORITES); model.selectLibrarySource(true) },
-                        Triple(Icons.Outlined.Palette, "主题", openTheme),
-                    ).forEachIndexed { index, (icon, label, action) ->
-                        Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(onClick = action)
-                            .heightIn(min = 56.dp).testTag(if (index == 0) "my_history" else "my_shortcut_$index"),
-                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(icon, null, tint = Ink, modifier = Modifier.size(24.dp))
-                            Text(label, color = Ink, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-        item { MyServiceMenu("主题、播放与更新", state.themeStyle.label, updateState, updateModel, onAccount, openSettings) }
-        item {
-            Text("红果独立版 ${BuildConfig.VERSION_NAME} · 本机数据仅保存在这台设备", color = Muted, fontSize = 12.sp,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp))
-        }
-    }
-}
-
-/** C · 内容卡片: compact header, two stat cards and two grouped cards. */
-@Composable
-private fun CardsMine(state: HongguoUiState, model: HongguoViewModel, updateState: UpdateUiState, updateModel: UpdateViewModel,
-                      accountName: String?, accountStatus: String, accountAvatar: String?, onAccount: () -> Unit, openSettings: () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().testTag("my_screen").padding(horizontal = 12.dp),
-        contentPadding = PaddingValues(0.dp).plusNavClearance(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.size(60.dp).clip(CircleShape).background(CardSurface).border(1.dp, Line, CircleShape), Alignment.Center) {
-                    Icon(Icons.Outlined.PersonOutline, null, Modifier.size(28.dp), tint = Muted)
-                    AccountAvatarImage(accountAvatar)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(accountName ?: "未登录", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(accountStatus, color = Muted, fontSize = 13.sp)
-                }
-                Surface(onClick = onAccount, shape = RoundedCornerShape(50), color = Ink,
-                    modifier = Modifier.heightIn(min = 36.dp).testTag("my_account_card")) {
-                    Text(if (accountName == null) "登录" else "账号", color = Canvas, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                }
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(Triple("本机看过", state.history.size, AppTab.HISTORY), Triple("本机收藏", state.favorites.size, AppTab.FAVORITES))
-                    .forEach { (label, count, tab) ->
-                        Surface(onClick = { model.selectTab(tab) }, color = CardSurface, shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f).testTag(if (tab == AppTab.HISTORY) "my_history" else "my_favorites")) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Icon(if (tab == AppTab.HISTORY) Icons.Outlined.History else Icons.Outlined.StarBorder, null,
-                                        Modifier.size(14.dp), tint = Muted)
-                                    Text(label, color = Muted, fontSize = 12.sp)
-                                }
-                                Row(verticalAlignment = Alignment.Bottom) {
-                                    Text("$count", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.Black)
-                                    Text(" 部", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp))
-                                }
-                            }
-                        }
-                    }
-            }
-        }
-        item {
-            Surface(color = CardSurface, shape = RoundedCornerShape(14.dp)) {
-                MyMenuRow("云片单", "账号收藏、历史与预约", "my_cloud", Icons.Outlined.CloudQueue) {
-                    model.selectTab(AppTab.FAVORITES); model.selectLibrarySource(true)
-                }
-            }
-        }
-        item { MyServiceMenu("主题样式、自动连播、预加载与更新", state.themeStyle.label, updateState, updateModel, onAccount, openSettings) }
-        item {
-            Text("本机收藏与观看记录仅保存在这台设备。", color = Muted, fontSize = 12.sp,
-                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 24.dp))
-        }
-    }
-}
-
-
-@Composable
-internal fun ThemeStyleCarousel(selected: AppThemeStyle, previewDark: Boolean?, onSelect: (AppThemeStyle) -> Unit) {
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = AppThemeStyle.entries.indexOf(selected).coerceAtLeast(0))
-    LazyRow(Modifier.fillMaxWidth().selectableGroup().testTag("theme_style_carousel"), state = listState,
-        contentPadding = PaddingValues(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(AppThemeStyle.entries, key = { it.key }) { style ->
-            ThemeOption(style, selected = selected == style, modifier = Modifier.width(132.dp), previewDark = previewDark) {
-                onSelect(style)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ThemeOption(style: AppThemeStyle, selected: Boolean, modifier: Modifier, previewDark: Boolean? = null, onSelect: () -> Unit) {
-    val ring = if (selected) Orange else Color.Transparent
-    val shape = MaterialTheme.shapes.medium
-    Column(modifier.clip(shape)
-        .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
-        .semantics { contentDescription = "${style.label}主题" }
-        .testTag("theme_option_${style.key}")
-        .border(2.dp, ring, shape)
-        .background(CardSurface)
-        .padding(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ThemePreview(style, previewDark)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
-            if (selected) Box(Modifier.size(18.dp).clip(CircleShape).background(Orange), Alignment.Center) {
-                Icon(Icons.Outlined.Check, null, Modifier.size(13.dp), tint = OnOrange)
-            } else Box(Modifier.size(18.dp).padding(1.dp).border(2.dp, Muted, CircleShape))
-            // Wraps instead of clipping on narrow screens or large font scales.
-            Text(style.label, color = Ink, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 2, textAlign = TextAlign.Center, modifier = Modifier.weight(1f, fill = false))
-        }
-    }
-}
-
-
-/** 账号与隐私 · 设置 · 检查更新, the same three rows (with the same tags) in every theme. */
-@Composable
-private fun MyServiceMenu(settingsHint: String, themeLabel: String, updateState: UpdateUiState, updateModel: UpdateViewModel,
-                          onAccount: () -> Unit, openSettings: () -> Unit) {
-    Surface(shape = RoundedCornerShape(16.dp), color = CardSurface) {
-        Column {
-            MyMenuRow("账号与隐私", "登录方式、云片单与账号管理", "my_account", Icons.Outlined.PrivacyTip, onClick = onAccount)
-            MenuDivider()
-            MyMenuRow("设置", settingsHint, "my_settings", Icons.Outlined.Settings, trailing = themeLabel, onClick = openSettings)
-            MenuDivider()
-            MyMenuRow("检查更新", if (updateState.checking) "正在检查新版本…" else "当前版本 ${BuildConfig.VERSION_NAME}",
-                "update_check", Icons.Outlined.SystemUpdate, busy = updateState.checking) { updateModel.checkForUpdates() }
-        }
-    }
-}
-
-/** Starts under the row text, not under the icon tile. */
-@Composable
-private fun MenuDivider() = HorizontalDivider(color = Canvas, modifier = Modifier.padding(start = 64.dp, end = 18.dp))
-
-@Composable
-
-private fun MyMenuRow(title: String, subtitle: String, tag: String, icon: ImageVector? = null, trailing: String? = null,
-                      busy: Boolean = false, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().testTag(tag).clickable(onClick = onClick).padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (icon != null) Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(SoftOrange), Alignment.Center) {
-            Icon(icon, null, Modifier.size(20.dp), tint = AccentInk)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = Muted, fontSize = 12.sp, lineHeight = 19.sp)
-        }
-        if (trailing != null) Text(trailing, color = Muted, fontSize = 13.sp, maxLines = 1)
-        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Muted)
-        else Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = Muted)
-    }
 }

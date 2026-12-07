@@ -80,9 +80,7 @@ internal fun AppNavigation(selected: AppTab, onSelect: (AppTab) -> Unit, modifie
     fun select(tab: AppTab) {
         keyboard?.hide()
         focus.clearFocus()
-        // 集刻度的「追更」就该进收藏:它同时把这个底栏入口当成进入追更的唯一门。
-        currentOnSelect(if (tab == AppTab.FAVORITES && (style == AppThemeStyle.RAIL || style == AppThemeStyle.INK)) AppTab.FAVORITES
-            else if (tab == AppTab.FAVORITES) AppTab.HISTORY else tab)
+        currentOnSelect(tab)
     }
     // Drag along the bar to move the selection between tabs (a tick per tab); lifting the finger switches to it.
     var dragIndex by remember { mutableStateOf<Int?>(null) }
@@ -115,8 +113,7 @@ internal fun AppNavigation(selected: AppTab, onSelect: (AppTab) -> Unit, modifie
                         if (isSelected) { pop.snapTo(.84f); pop.animateTo(1f, spring(dampingRatio = .42f, stiffness = 420f)) }
                     }
                     val popLayer = Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value }
-                    val color by animateColorAsState(
-                        if (isSelected) LocalHongguoPalette.current.navigationActiveColor(style) else secondary,
+                    val color by animateColorAsState(if (isSelected) selectedColor else secondary,
                         tween(180), label = "nav_color_${tab.name}")
                     // Selection marks grow in rather than switching on and off.
                     // Read only while drawing, so the spring redraws the mark without recomposing the bar.
@@ -186,7 +183,7 @@ internal fun navTabs(style: AppThemeStyle): List<AppNavTab> = when (style) {
         AppNavTab(AppTab.MINE, "我的", AppIcons.Person, AppIcons.Person))
     AppThemeStyle.PLAYBILL -> listOf(
         AppNavTab(AppTab.HOME, "场刊", AppIcons.Home, AppIcons.HomeFilled),
-        AppNavTab(AppTab.CATEGORY, "排片厅", AppIcons.LiveTv, AppIcons.LiveTvFilled),
+        AppNavTab(AppTab.CATEGORY, "排片厅", AppIcons.Explore, AppIcons.ExploreFilled),
         AppNavTab(AppTab.FAVORITES, "剧目单", AppIcons.VideoLibrary, AppIcons.VideoLibraryFilled),
         AppNavTab(AppTab.MINE, "我的", AppIcons.Person, AppIcons.PersonFilled))
     AppThemeStyle.GAZETTE -> listOf(
@@ -194,13 +191,11 @@ internal fun navTabs(style: AppThemeStyle): List<AppNavTab> = when (style) {
         AppNavTab(AppTab.CATEGORY, "检索", AppIcons.Explore, AppIcons.ExploreFilled),
         AppNavTab(AppTab.FAVORITES, "剪存", AppIcons.VideoLibrary, AppIcons.VideoLibraryFilled),
         AppNavTab(AppTab.MINE, "我的", AppIcons.Person, AppIcons.PersonFilled))
-    // 集刻度: 首页是「今晚」,追更页顺手,标签就按用户自己的说法来。
     AppThemeStyle.RAIL -> listOf(
         AppNavTab(AppTab.HOME, "今晚", AppIcons.Home, AppIcons.HomeFilled),
         AppNavTab(AppTab.CATEGORY, "发现", AppIcons.Explore, AppIcons.ExploreFilled),
         AppNavTab(AppTab.FAVORITES, "追更", AppIcons.VideoLibrary, AppIcons.VideoLibraryFilled),
         AppNavTab(AppTab.MINE, "我的", AppIcons.Person, AppIcons.PersonFilled))
-    // 墨青: 大图卡片流,底栏用常规四格说法。
     AppThemeStyle.INK -> listOf(
         AppNavTab(AppTab.HOME, "首页", AppIcons.Home, AppIcons.HomeFilled),
         AppNavTab(AppTab.CATEGORY, "发现", AppIcons.Explore, AppIcons.ExploreFilled),

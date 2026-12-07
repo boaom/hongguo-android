@@ -261,7 +261,6 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     var showEpisodes by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showSpeed by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showQuality by rememberSaveable(detail.id) { mutableStateOf(false) }
-
     // Full screen: the drama's details beside the title instead of leaving the player for its page.
     var showInfo by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showDanmaku by rememberSaveable(detail.id) { mutableStateOf(false) }
@@ -790,17 +789,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text(state.playbackError, color = Color.White, fontSize = 14.sp, lineHeight = 23.sp,
                             modifier = Modifier.testTag("media_status"))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = model::retryPlayback, modifier = Modifier.weight(1f).testTag("retry_playback"),
-                                shape = RoundedCornerShape(13.dp)) { Text("重新播放") }
-                            Button(onClick = model::retryPlaybackWithNewIdentity,
-                                modifier = Modifier.weight(1f).testTag("retry_new_identity"),
-                                shape = RoundedCornerShape(13.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                    containerColor = androidx.compose.ui.graphics.Color(0xFF9E9E9E))) {
-                                Text("换身份重试")
-                            }
-                        }
+                        if (!touchLocked) Button(onClick = model::retryPlayback, modifier = Modifier.testTag("retry_playback"), shape = RoundedCornerShape(13.dp)) { Text("重新播放") }
                     }
                     state.preparing || (activeVideo != null && playback.player == null) || (playback.isBuffering && playback.playWhenReady) -> if (loadingAllowed) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(13.dp)) {
@@ -1126,7 +1115,6 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                     showQuality = false
                 }, onDismiss = { showQuality = false }, itemMinHeight = 48.dp)
         }
-
 
         PlayerSidePanel(visible = landscape && showEpisodes, onDismiss = { showEpisodes = false }, tag = "player_episode_panel") {
             EpisodeChooser(detail, selected, Modifier.weight(1f)) { index ->

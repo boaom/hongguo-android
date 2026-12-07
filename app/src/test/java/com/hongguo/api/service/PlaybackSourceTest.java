@@ -57,10 +57,6 @@ public class PlaybackSourceTest {
         PlaybackDevice.resetForTest(null);
         AppSource.setPlaybackPostForTest(null);
         // 默认让 video_tab 不可用，覆盖旧接口回退路径；需要新接口的用例自行注入。
-        // video_tab v5 首跳：CI 不能打真网络，桩成 null 走后续注入路径。
-        AppSource.setTabV5ForTest((vid, quality, identity, deadline) -> null);
-        // 公开片源兜底：CI 不能打真网络，桩成不可用；相关用例单独注入。
-        AppSource.setPublicPlaybackForTest((seriesId, vid, deadline) -> { throw new java.io.IOException("公开片源不可用"); });
         AppSource.setPlaybackTabForTest((vid, identity, deadline) -> null);
         // No single model in legacy-route fixtures; empty-response recovery has its own tests.
         AppSource.setSinglePlaybackForTest((vid, quality, identity, deadline) -> null);
@@ -70,7 +66,6 @@ public class PlaybackSourceTest {
         AppSource.setPlaybackFallbackForTest(null);
         PlaybackDevice.resetForTest(null);
         AppSource.setPlaybackPostForTest(null);
-        AppSource.setTabV5ForTest(null); AppSource.setPublicPlaybackForTest(null);
         AppSource.setPlaybackTabForTest(null);
         AppSource.setSinglePlaybackForTest(null);
     }
@@ -229,9 +224,57 @@ public class PlaybackSourceTest {
 
     @Test public void emptyOrNonJsonRegistrationIsFailure() throws Exception {
         PlaybackDevice.resetForTest((url, headers, body) -> new PlaybackDevice.Reply(200, ""));
-        expectRegistrationFailure();
+        assertTrue(expectRegistrationFailure().getMessage().contains("空响应"));
+        PlaybackDevice.resetForTest((url, headers, body) -> new PlaybackDevice.Reply(200, "private"));
+        IOException malformed = expectRegistrationFailure();
+        assertTrue(malformed.getMessage().contains("格式无效"));
+        assertFalse(malformed.getMessage().contains("private"));
+        PlaybackDevice.resetForTest((url, headers, body) -> new PlaybackDevice.Reply(200, "{\"device_id\":0}"));
+        assertTrue(expectRegistrationFailure().getMessage().contains("有效设备信息"));
         PlaybackDevice.resetForTest((url, headers, body) -> new PlaybackDevice.Reply(503, "{}"));
-        expectRegistrationFailure();
+        assertTrue(expectRegistrationFailure().getMessage().contains("HTTP 503"));
+    }
+
+    @Test public void registrationRejectionsRemainTerminalDuringCooldown() {
+        for (int status : new int[]{401, 403, 429, 200}) {
+            AtomicInteger calls = new AtomicInteger();
+            PlaybackDevice.resetForTest((url, headers, body) -> {
+                calls.incrementAndGet();
+                return new PlaybackDevice.Reply(status, "{\"code\":1003,\"message\":\"private\"}");
+            });
+            Exception rejection = assertThrows(AppSource.PlaybackRejectedException.class, PlaybackDevice::fresh);
+            assertTrue(rejection.getMessage().contains(status == 200 ? "1003" : "HTTP " + status));
+            assertFalse(rejection.getMessage().contains("private"));
+            assertSame(rejection, assertThrows(AppSource.PlaybackRejectedException.class, PlaybackDevice::fresh));
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test public void registrationWaitsForRetryAfterSecondsOrDate() throws Exception {
+        String date = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(60)
+                .format(java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME);
+        for (String retry : new String[]{"60", date}) {
+            AtomicInteger calls = new AtomicInteger();
+            PlaybackDevice.resetForTest((url, headers, body) -> calls.incrementAndGet() == 1
+                    ? new PlaybackDevice.Reply(503, "", java.util.Collections.emptyList(), retry) : okReply());
+            assertThrows(AppSource.PlaybackRejectedException.class, PlaybackDevice::fresh);
+            PlaybackDevice.advanceClockForTest(20_000);
+            assertThrows(AppSource.PlaybackRejectedException.class, PlaybackDevice::fresh);
+            assertEquals(1, calls.get());
+            PlaybackDevice.advanceClockForTest(41_000);
+            assertEquals(DEVICE_ID, PlaybackDevice.fresh().deviceId);
+        }
+    }
+
+    @Test public void cancelledRegistrationDoesNotBlockNextRequest() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        PlaybackDevice.resetForTest((url, headers, body) -> {
+            if (calls.incrementAndGet() == 1) throw new java.io.InterruptedIOException();
+            return okReply();
+        });
+        assertThrows(java.io.InterruptedIOException.class, PlaybackDevice::fresh);
+        assertEquals(DEVICE_ID, PlaybackDevice.fresh().deviceId);
+        assertEquals(2, calls.get());
     }
 
     // ==================== 签名播放请求 ====================
@@ -248,9 +291,9 @@ public class PlaybackSourceTest {
         String query = post.url.substring(post.url.indexOf('?') + 1);
         assertTrue(query.startsWith("iid=" + INSTALL_ID + "&device_id=" + DEVICE_ID + "&"));
         assertTrue(query.contains("&cdid=" + id.cdid + "&_rticket="));
-        assertTrue(query.contains("version_code=73932") && query.contains("version_name=7.3.9.32") && query.contains("pv_player=73932"));
+        assertTrue(query.contains("version_code=74332") && query.contains("version_name=7.4.3.32") && query.contains("pv_player=74332"));
         assertFalse(query.contains("71332"));
-        assertTrue("resolution 的 * 不编码", query.contains("resolution=1280*2772"));
+        assertTrue("resolution 的 * 不编码", query.contains("resolution=1920*1080"));
         assertFalse(query.contains("&ts="));
         assertEquals(1, count(query, "device_id="));
         assertEquals("只接受分支 0", 0, PureSign.branchOf(post.url, body, 1_793_000_000L));
@@ -294,22 +337,35 @@ public class PlaybackSourceTest {
         assertEquals(Arrays.asList(AppSource.VIDEO_API_HOST, AppSource.RETRY_HOST), hosts);
     }
 
-    @Test public void renewedIdentityRetriesTheOfficialRouteBeforeTheAlternateHost() throws Exception {
+    @Test public void emptyRoutesReachTheAlternateHostWithoutRepeatingTheGet() throws Exception {
         AtomicInteger registrations = new AtomicInteger();
-        PlaybackDevice.resetForTest((url, headers, body) -> registrations.incrementAndGet() == 1
-                ? okReply() : reply("7432109876543219999", "7432109876543218888"));
-        List<String> tabIdentities = new ArrayList<>();
+        PlaybackDevice.resetForTest((url, headers, body) -> {
+            registrations.incrementAndGet();
+            return okReply();
+        });
+        String requested = "7600000000000000001";
+        List<String> order = new ArrayList<>();
+        List<PlaybackDevice.Identity> used = new ArrayList<>();
         Map<String, Object> model = Json.obj();
         List<Object> list = Json.arr();
         list.add(item("bytevc1", 1080, 1920, "https://v1.qznovelvod.com/1080.mp4", VALID_SPADE));
         model.put("video_list", list);
         AppSource.setPlaybackTabForTest((vid, identity, deadline) -> {
-            tabIdentities.add(identity.deviceId);
-            return tabIdentities.size() == 1 ? null : response(vid, model);
+            order.add("GET");
+            used.add(identity);
+            throw new AppSource.EmptyPlaybackResponseException();
         });
-        AppSource.setPlaybackPostForTest((body, identity, host, deadline) -> { throw new AppSource.EmptyPlaybackResponseException(); });
-        assertEquals("https://v1.qznovelvod.com/1080.mp4", AppSource.fetch("7600000000000000001", "auto").url);
-        assertEquals(Arrays.asList(DEVICE_ID, "7432109876543219999"), tabIdentities);
+        AppSource.setPlaybackPostForTest((body, identity, host, deadline) -> {
+            order.add("POST " + host);
+            used.add(identity);
+            if (host.equals(AppSource.RETRY_HOST)) return response(requested, model);
+            throw new AppSource.EmptyPlaybackResponseException();
+        });
+        assertEquals("https://v1.qznovelvod.com/1080.mp4", AppSource.fetch(requested, "auto").url);
+        assertEquals(Arrays.asList("GET", "POST " + AppSource.VIDEO_API_HOST, "POST " + AppSource.RETRY_HOST), order);
+        assertEquals(1, registrations.get());
+        assertSame(used.get(0), used.get(1));
+        assertSame(used.get(0), used.get(2));
     }
 
     /** 2026-11-09 issue #3：GET 只给缺密钥的内联片源时，POST 仍可能给出完整片源，不能就此报「片源不可用」。 */
@@ -386,9 +442,10 @@ public class PlaybackSourceTest {
         assertTrue(url.startsWith("https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/?_rticket=1700000000123&ac=wifi&"));
         assertTrue(url.contains("&device_id=1111&"));
         assertTrue(url.contains("&iid=2222&"));
-        assertTrue(url.contains("&version_code=73532&version_name=7.3.5.32"));
-        assertFalse(url.contains("pv_player"));
-        assertFalse(url.contains("cdid"));
+        assertTrue(url.contains("&version_code=74332&version_name=7.4.3.32"));
+        assertTrue(url.contains("pv_player=74332"));
+        assertTrue(url.contains("cdid=cd"));
+        assertTrue(url.contains("host_abi=arm64-v8a"));
     }
 
     @Test public void unusableModelOnEveryRouteReportsTheModelError() throws Exception {
@@ -414,7 +471,7 @@ public class PlaybackSourceTest {
         assertEquals(AppSource.PLAYBACK_ROUTES.length, requests.get());
     }
 
-    @Test public void emptyPlaybackResponseIsReportedAsIdentityRejection() {
+    @Test public void emptyPlaybackResponseIsDistinctFromMissingPlaybackData() {
         try {
             AppSource.parsePlaybackResponse("  ");
             fail();
@@ -429,10 +486,12 @@ public class PlaybackSourceTest {
         }
     }
 
-    @Test public void emptyPlaybackResponseRetriesOnceWithRenewedIdentity() throws Exception {
+    @Test public void emptyPostReusesTheSameIdentityAndBodyOnTheAlternateHost() throws Exception {
         AtomicInteger registrations = new AtomicInteger();
-        PlaybackDevice.resetForTest((url, headers, body) -> registrations.incrementAndGet() == 1
-                ? okReply() : reply("7432109876543219999", "7432109876543218888"));
+        PlaybackDevice.resetForTest((url, headers, body) -> {
+            registrations.incrementAndGet();
+            return okReply();
+        });
         List<PlaybackDevice.Identity> used = new ArrayList<>();
         List<String> bodies = new ArrayList<>();
         List<String> hosts = new ArrayList<>();
@@ -450,9 +509,10 @@ public class PlaybackSourceTest {
             assertEquals("reached retry", e.getMessage());
         }
         assertEquals(2, used.size());
-        assertEquals(2, registrations.get());
+        assertEquals(1, registrations.get());
         assertEquals(DEVICE_ID, used.get(0).deviceId);
-        assertEquals("7432109876543219999", used.get(1).deviceId);
+        assertSame(used.get(0), used.get(1));
+        assertEquals(bodies.get(0), bodies.get(1));
         assertTrue(bodies.get(0).contains("\"device_level\":1"));
         assertEquals(Arrays.asList(AppSource.VIDEO_API_HOST, AppSource.RETRY_HOST), hosts);
     }
@@ -468,41 +528,29 @@ public class PlaybackSourceTest {
             posts.incrementAndGet();
             throw new AppSource.EmptyPlaybackResponseException();
         });
-        try {
-            AppSource.fetch("7000000000000000001", "auto");
-            fail();
-        } catch (AppSource.EmptyPlaybackResponseException expected) {
-            // 只换一次身份
-        }
+        AppSource.EmptyPlaybackResponseException failure = assertThrows(AppSource.EmptyPlaybackResponseException.class,
+                () -> AppSource.fetch("7000000000000000001", "auto"));
+        assertEquals(0, failure.getSuppressed().length);
         assertEquals(2, posts.get());
-        assertEquals(2, registrations.get());
+        assertEquals(1, registrations.get());
     }
 
-    @Test public void failedRenewalStillRetriesAlternateHost() throws Exception {
+    @Test public void emptyFallbackDoesNotMaskTheOriginalErrorWithAnotherRegistration() throws Exception {
         AtomicInteger registrations = new AtomicInteger();
         PlaybackDevice.resetForTest((url, headers, body) -> {
             if (registrations.incrementAndGet() > 1) throw new IOException("offline");
             return okReply();
         });
         AtomicInteger posts = new AtomicInteger();
+        IOException original = new IOException("original playback failure");
         AppSource.setPlaybackPostForTest((body, identity, host, deadline) -> {
-            posts.incrementAndGet();
+            if (posts.incrementAndGet() == 1) throw original;
             throw new AppSource.EmptyPlaybackResponseException();
         });
-        try {
-            AppSource.fetch("7000000000000000001", "auto");
-            fail();
-        } catch (AppSource.EmptyPlaybackResponseException e) {
-            // 上游 0.7.33 的路由表只在第三条 renewsIdentity，本用例走的两次 POST 都不换身份，
-            // 所以 renewal 可能为 null。这里只断言「若带出换身份失败，必须是它」，
-            // 不强制必须有——否则会与路由表结构耦合。
-            for (Throwable suppressed : e.getSuppressed()) {
-                if (suppressed instanceof IOException
-                        && String.valueOf(suppressed.getMessage()).contains("offline")) break;
-            }
-        }
-        assertEquals("换身份失败仍以原身份试一次备用域名", 2, posts.get());
-        assertEquals(2, registrations.get());
+        assertSame(original, assertThrows(IOException.class, () -> AppSource.fetch("7000000000000000001", "auto")));
+        assertEquals(0, original.getSuppressed().length);
+        assertEquals(2, posts.get());
+        assertEquals(1, registrations.get());
     }
 
     // ==================== video_tab 播放模型 ====================
@@ -596,28 +644,45 @@ public class PlaybackSourceTest {
         assertEquals("https://v1.qznovelvod.com/1080.mp4", t.url);
     }
 
-    @Test public void manualQualityNeverSubstitutesANearbyTrack() throws Exception {
+    @Test public void manualQualityPrefersExactMatchAndFallsBackToNearestAvailableTrack() throws Exception {
         String vid = "123";
-        Map<String, Object> low = item("h264", 854, 480, "https://v1.qznovelvod.com/low.mp4", null);
-        Map<String, Object> high = item("h264", 1080, 1920, "https://v1.qznovelvod.com/high.mp4", null);
+        Map<String, Object> low = item("h264", 854, 480, "https://v1.qznovelvod.com/480.mp4", null);
+        Map<String, Object> midHevc = item("bytevc1", 720, 1280, "https://v1.qznovelvod.com/720-hevc.mp4", null);
+        Map<String, Object> midAvc = item("h264", 720, 1280, "https://v1.qznovelvod.com/720-h264.mp4", null);
+        Map<String, Object> high = item("h264", 1080, 1920, "https://v1.qznovelvod.com/1080.mp4", null);
         Map<String, Object> model = Json.obj();
-        model.put("video_list", Arrays.asList(high, low));
+        model.put("video_list", Arrays.asList(high, midHevc, midAvc, low));
         assertEquals(low.get("main_url"), AppSource.parseModel(vid, response(vid, model), "480p", Long.MAX_VALUE).url);
-        assertTrue(assertThrows(AppSource.QualityUnavailableException.class,
-                () -> AppSource.parseModel(vid, response(vid, model), "720p", Long.MAX_VALUE))
-                .getMessage().contains("720p"));
+        assertEquals("同清晰度优先 H.264", midAvc.get("main_url"),
+                AppSource.parseModel(vid, response(vid, model), "720p", Long.MAX_VALUE).url);
+
+        // 缺少 720p 时按最接近短边自动回退（480p 距 720p 为 240，1080p 距 720p 为 360）
+        model.put("video_list", Arrays.asList(high, low));
+        assertEquals(low.get("main_url"), AppSource.parseModel(vid, response(vid, model), "720p", Long.MAX_VALUE).url);
+
+        // 常见 540p + 1080p 组合下，选 480p / 720p 均就近回退到 540p，不中断播放
+        Map<String, Object> p540 = item("h264", 540, 960, "https://v1.qznovelvod.com/540.mp4", null);
+        model.put("video_list", Arrays.asList(high, p540));
+        assertEquals(p540.get("main_url"), AppSource.parseModel(vid, response(vid, model), "480p", Long.MAX_VALUE).url);
+        assertEquals(p540.get("main_url"), AppSource.parseModel(vid, response(vid, model), "720p", Long.MAX_VALUE).url);
+        assertEquals(high.get("main_url"), AppSource.parseModel(vid, response(vid, model), "1080p", Long.MAX_VALUE).url);
+
+        // 距离相等时（360p 与 1080p 均距 720p 360 像素）优先选更清晰档位
+        Map<String, Object> p360 = item("h264", 360, 640, "https://v1.qznovelvod.com/360.mp4", null);
+        model.put("video_list", Arrays.asList(p360, high));
+        assertEquals(high.get("main_url"), AppSource.parseModel(vid, response(vid, model), "720p", Long.MAX_VALUE).url);
     }
 
-    @Test public void supplementalListCannotSubstituteAHigherQuality() throws Exception {
+    @Test public void supplementalListFallsBackToNearestQualityWhenRequestedTierIsMissing() throws Exception {
         String vid = "123";
         Map<String, Object> model = Json.obj();
         model.put("fallback_api", "https://vod.snssdk.com/video/fallback");
         AppSource.setPlaybackFallbackForTest((url, deadline) -> fallbackReply("v0abc", 60, 1080));
-        assertThrows(AppSource.QualityUnavailableException.class,
-                () -> AppSource.parseModel(vid, response(vid, model), "720p", Long.MAX_VALUE));
+        assertEquals("https://v1.qznovelvod.com/keyed.mp4",
+                AppSource.parseModel(vid, response(vid, model), "720p", Long.MAX_VALUE).url);
     }
 
-    @Test public void websiteCanOnlySatisfyItsReportedManualQuality() throws Exception {
+    @Test public void websiteFallbackStillPlaysUnderManualQualityPreference() throws Exception {
         PlaybackDevice.resetForTest((url, headers, body) -> okReply());
         AppSource.setSinglePlaybackForTest((vid, quality, identity, deadline) -> {
             throw new AppSource.EmptyPlaybackResponseException();
@@ -626,11 +691,10 @@ public class PlaybackSourceTest {
         AppSource.setPlaybackPostForTest((body, identity, host, deadline) -> { throw new AppSource.EmptyPlaybackResponseException(); });
         Stream.VideoTrack track = new Stream.VideoTrack();
         AppSource.setAdditionalPlaybackForTest(null, null, (series, vid, deadline) -> track);
-        track.definition = "网页 720P";
+        track.definition = "网页 360P";
         assertSame(track, AppSource.fetch("1", "720p", "99"));
-        assertThrows(AppSource.QualityUnavailableException.class, () -> AppSource.fetch("1", "480p", "99"));
         track.definition = "网页片源";
-        assertThrows(AppSource.QualityUnavailableException.class, () -> AppSource.fetch("1", "720p", "99"));
+        assertSame(track, AppSource.fetch("1", "1080p", "99"));
     }
 
     /** 内联 1080P 缺加密信息；备用接口返回带密钥的片源。 */

@@ -144,33 +144,6 @@ Local changes: the single model goes through the same `parseModel` rules (ByteVC
 
 参考 [sunnysky123/hongguo-web `1b00f06`](https://github.com/sunnysky123/hongguo-web/commit/1b00f06)（2026-11-13，MIT）：`cell/change` 不依赖 offset，而以 `filter_ids` 排除已展示作品。本地 Java 实现保留有界请求、取消检查、唯一 ID 累积和绝对榜单序号。
 
-### v5 playback signing (2026-11-16)
-
-From 2026-11-16 the player endpoint rejects the former v3 Medusa request with an empty HTTP 200
-response, and re-registering an anonymous identity does not help. `core/V5Sign.java` and the
-`AppSource.fetchMobileV5` hop implement the Android `v04.10.03` form: endpoint
-`/novel/player/multi_video_model/player/v1`, gzip JSON body, and a `mobileV5` Medusa / Helios /
-Khronos signature whose hashF13 uses seed `0x9d4a97c2`, 96 rounds, a fixed state selection and a
-checksum that also sets bit 5; the request ticket is adjusted before signing so that
-`(iv & 15) == 12` selects branch 0, bounded at 1024 tickets. Responses are selected by exact
-episode ID and support both flat and `data.1004` maps. Synchronized from N3urda/hongguoTV, commit
-`18c37c2` (2026-11-16) plus `14771e0`, GPL-3.0-only — `kotlin-tv/SIGNING_V5.md`,
-`kotlin-tv/core/.../Signer.kt` (`mobileV5`), `V5Constants.kt`, `AesV3.kt` and `MobilePlayback.kt`.
-  https://github.com/N3urda/hongguoTV/tree/18c37c2/kotlin-tv
-
-The existing PureSign code remains the implementation base and is parameterised rather than
-replaced: `PureSign.hashF13(..., v5)` grows the v5 seed / state table / checksum, `PureSign.AesV3`
-takes the v5 sbox and its four per-timestamp tables, and `PureSign.helios` takes the license id
-(`646637794` for v5). `V5Sign` only adds the v5 wire constants, the `medusaV5` message layout, the
-ticket search and the header set.
-
-Local changes: the v5 hop runs first and every earlier route (the 2026-11-13 two-hop
-`PlaybackSignature` flow, the single-episode POST, and the unsigned/signed `PLAYBACK_ROUTES`
-fallback) is kept as a fallback, so a v5 rejection cannot regress a working episode. Unlike
-upstream's TV client the hop does not fork a separate identity per attempt: it reuses the
-identity the caller already registered. The synthetic digest and carrier vectors from
-`kotlin-tv/core/src/test/resources` are ported into `V5SignTest` so CI checks the digest and AES
-paths without an SDK or a captured session.
 ## 播放空响应恢复与匿名身份复用（2026-11-16）
 
 参考 [LiuWQ0809/hongguo-android `89169c0`](https://github.com/LiuWQ0809/hongguo-android/commit/89169c0ddfdc1fff3fbdf6a097df5802881375e9) 及其前置 `409a18d`、`aa38908`、`16d1495`（GPL-3.0-only）：优先对新版单集接口的空响应有限换新身份恢复、复用已成功取流的匿名身份、HTTP 403/429 停止后续请求。
@@ -206,7 +179,9 @@ Playback v5 model endpoint (2026-11-16)
 
 ## 单集播放请求
 
-Android 优先使用单集播放接口。请求格式和直接返回画质列表的响应格式参考 [Amor5207/lvguo-core 1.1.7](https://github.com/Amor5207/lvguo-core/commit/59c02cc19c07a6aa740c02cd7a64e213ef75e6c8)（GPL-3.0，2026-12-02）。实现沿用本项目的 Kotlin 和 Java 播放组件，空响应仅在同一会话内重试一次。应用未打包绿果的动态库。
+Android 0.8.5 优先使用单集播放接口。请求格式和直接返回画质列表的响应格式参考 [Amor5207/lvguo-core 1.1.7](https://github.com/Amor5207/lvguo-core/commit/59c02cc19c07a6aa740c02cd7a64e213ef75e6c8)（GPL-3.0，2026-12-02）。实现沿用本项目的 Kotlin 和 Java 播放组件，空响应仅在同一会话内重试一次。应用未打包绿果的动态库。
+
+Android 0.8.6 的分集请求格式和响应解析参考 [Amor5207/lvguo-core 1.1.9](https://github.com/Amor5207/lvguo-core/commit/98e13a601012d70a87ef0aaf409e4c25f727148d)（GPL-3.0）和 [OOIUa/hongguo-ios v0.1.36](https://github.com/OOIUa/hongguo-ios/tree/v0.1.36/Sources/Networking)（GPL-3.0-only）。取源时优先使用单集接口，空响应时沿用同一身份尝试其余接口，收到拒绝或限流后停止。
 
 ## 官网访客播放器
 

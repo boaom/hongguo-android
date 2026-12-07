@@ -277,7 +277,6 @@ fun readableFailure(error: Throwable, action: String): String {
         return "播放服务暂未返回本集片源，官网备用线路也无法提供完整视频。请稍后重试。"
     }
     chain.filterIsInstance<PublicEpisodeSource.GuestPlaybackException>().firstOrNull()?.message?.let { return it }
-    chain.filterIsInstance<AppSource.QualityUnavailableException>().firstOrNull()?.message?.let { return it }
     chain.firstNotNullOfOrNull { it as? AppSource.PlaybackRejectedException }?.let {
         return it.message ?: "播放服务拒绝请求，请稍后重试。"
     }

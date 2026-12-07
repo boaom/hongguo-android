@@ -106,13 +106,6 @@ class MainActivity : ComponentActivity() {
                 val updateModel: UpdateViewModel = viewModel()
                 val updateState by updateModel.state.collectAsStateWithLifecycle()
                 val signedIn = accountState.sessionStatus == AccountSessionStatus.LOGGED_IN
-                LaunchedEffect(signedIn) { model.onAccountSession(signedIn) }
-                // 官网访客播放通道：同步登录 Cookie。导入官网 Cookie 后状态是 WEBSITE_ONLY
-                // 而非 LOGGED_IN，所以监听全部账号态，不能只看 signedIn。
-                LaunchedEffect(accountState.sessionStatus, accountState.profile, accountState.websiteProfile) {
-                    com.hongguo.api.service.PublicEpisodeSource.setWebsiteCookie(
-                        accountModel.websiteCookie(), accountModel.websiteCookieSource())
-                }
                 var immersiveCommentsOpen by remember { mutableStateOf(false) }
                 var commentLoginVisible by rememberSaveable { mutableStateOf(false) }
                 val openCommentLogin: () -> Unit = { commentLoginVisible = true }
@@ -229,11 +222,11 @@ class MainActivity : ComponentActivity() {
                             if (detailState != null) when (layout) {
                                 AppThemeStyle.IMMERSIVE -> ImmersiveDetail(detailState, model, accountModel)
                                 AppThemeStyle.CARDS -> CardsDetail(detailState, model, accountModel)
+                                AppThemeStyle.WARM -> DetailScreen(detailState, model, accountModel)
                                 AppThemeStyle.PLAYBILL -> PlaybillDetail(detailState, model, accountModel)
                                 AppThemeStyle.GAZETTE -> GazetteDetail(detailState, model, accountModel)
                                 AppThemeStyle.RAIL -> RailDetail(detailState, model, accountModel)
                                 AppThemeStyle.INK -> InkDetail(detailState, model, accountModel)
-                                AppThemeStyle.WARM -> DetailScreen(detailState, model, accountModel)
                             }
                             else if (key.startsWith("detail_")) Unit
                             else {
@@ -248,23 +241,23 @@ class MainActivity : ComponentActivity() {
                                             onCommentsLogin = openCommentLogin)
                                     }
                                     AppThemeStyle.CARDS -> CardsHome(state, model)
-                                    AppThemeStyle.PLAYBILL -> PlaybillHome(state, model)
-                                    AppThemeStyle.GAZETTE -> GazetteHome(state, model)
-                                    AppThemeStyle.RAIL -> RailHome(state, model)
-                                    AppThemeStyle.INK -> InkHome(state, model)
                                     AppThemeStyle.WARM -> {
                                         BrandHeader()
                                         HomeScreen(state, model)
                                     }
+                                    AppThemeStyle.PLAYBILL -> PlaybillHome(state, model)
+                                    AppThemeStyle.GAZETTE -> GazetteHome(state, model)
+                                    AppThemeStyle.RAIL -> RailHome(state, model)
+                                    AppThemeStyle.INK -> InkHome(state, model)
                                 }
                                 AppTab.CATEGORY -> when (layout) {
                                     AppThemeStyle.IMMERSIVE -> ImmersiveTheater(state, model)
                                     AppThemeStyle.CARDS -> CardsDiscover(state, model)
+                                    AppThemeStyle.WARM -> CategoryScreen(state, model)
                                     AppThemeStyle.PLAYBILL -> PlaybillTheater(state, model)
                                     AppThemeStyle.GAZETTE -> GazetteTheater(state, model)
                                     AppThemeStyle.RAIL -> RailDiscover(state, model)
                                     AppThemeStyle.INK -> InkDiscover(state, model)
-                                    AppThemeStyle.WARM -> CategoryScreen(state, model)
                                 }
                                 AppTab.RANK -> RankScreen(state, model)
                                 AppTab.NEW_DRAMA_CALENDAR -> NewDramaCalendarScreen(model, accountModel)
@@ -273,11 +266,11 @@ class MainActivity : ComponentActivity() {
                                 AppTab.FAVORITES, AppTab.HISTORY -> when (layout) {
                                     AppThemeStyle.IMMERSIVE -> ImmersiveLibrary(tabState, model, accountModel)
                                     AppThemeStyle.CARDS -> CardsLibrary(tabState, model, accountModel)
+                                    AppThemeStyle.WARM -> LibraryScreen(tabState, model, accountModel)
                                     AppThemeStyle.PLAYBILL -> PlaybillLibrary(tabState, model, accountModel)
                                     AppThemeStyle.GAZETTE -> GazetteLibrary(tabState, model, accountModel)
                                     AppThemeStyle.RAIL -> RailLibrary(tabState, model, accountModel)
                                     AppThemeStyle.INK -> InkLibrary(tabState, model, accountModel)
-                                    AppThemeStyle.WARM -> LibraryScreen(tabState, model, accountModel)
                                 }
                                 AppTab.MINE -> MyScreen(state, model, updateState, updateModel,
                                     accountName = if (accountState.sessionStatus == AccountSessionStatus.WEBSITE_ONLY)

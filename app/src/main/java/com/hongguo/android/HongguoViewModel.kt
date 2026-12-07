@@ -97,8 +97,6 @@ data class HongguoUiState(
     val historyOwnerId: String? = null,
     val historyError: String? = null,
     val libraryCloud: Boolean = false,
-    /** 从「我的」直达云片单预约列表的一次性意图；RailLibrary 消费后清除。 */
-    val openReservations: Boolean = false,
     val query: String = "",
     val searchedQuery: String = "",
     val results: List<DramaCard> = emptyList(),
@@ -316,19 +314,17 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
 
     /** 发现页也展示榜单摘要，但不该为了取数据把用户导航到完整榜单页。 */
     fun loadRankPreview() {
-        if (state.value.rankEntries.isEmpty() && !state.value.rankLoading) {
-            loadRank()
-        }
+        val current = state.value
+        if (current.rankEntries.isEmpty() && current.rankPage == 0 && !current.rankLoading) loadRank()
     }
 
-    /** 榜单摘要失败后的重试：空榜从第一页重来，有榜则保留内容加载下一页。 */
+    /** 榜单摘要失败后的重试：空榜从头重来，有榜则继续加载下一页。 */
     fun retryRankPreview() {
+        if (state.value.rankLoading) return
         if (state.value.rankEntries.isEmpty()) {
-            mutableState.update { it.copy(rankError = null) }
-            loadRank()
-        } else {
-            retryRank()
+            mutableState.update { it.copy(rankError = null, rankPage = 0, rankTotalPages = 0) }
         }
+        loadRank()
     }
 
     fun selectRankBoard(board: RankBoard) = changeRankBoard(board, actors = false)
@@ -410,17 +406,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     /** TV offers separate device and cloud shelves. */
     fun selectLibrarySource(cloud: Boolean) {
         librarySourceChosen = true
-        mutableState.update { it.copy(libraryCloud = cloud, openReservations = false) }
-    }
-
-    /** 从「我的」一步打开云片单的预约列表。 */
-    fun showReservations() {
-        librarySourceChosen = true
-        mutableState.update { it.copy(libraryCloud = true, openReservations = true, tab = AppTab.FAVORITES) }
-    }
-
-    fun consumeReservationsIntent() {
-        if (state.value.openReservations) mutableState.update { it.copy(openReservations = false) }
+        mutableState.update { it.copy(libraryCloud = cloud) }
     }
 
     /** A signed-in account's records come first, until the user picks a source themself. Signing out resets this. */
@@ -1098,7 +1084,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     internal suspend fun previewFirstEpisode(card: DramaCard): Pair<DramaDetail, PreparedVideo> {
         val detail = repository.details(card)
         val first = detail.episodes.first()
-        return detail to repository.prepare(first, detail.id, allowFallback = false, quality = state.value.playbackQuality) { _, _, _ -> }
+        return detail to repository.prepare(first, detail.id, allowFallback = false) { _, _, _ -> }
     }
 
     internal suspend fun previewCommentsDetail(card: DramaCard): DramaDetail = repository.details(card)
@@ -1371,13 +1357,6 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             playEpisode(current.episodePosition, resumeOverrideMs = current.resumePositionMs,
                 playWhenReady = current.resumePlayWhenReady)
         }
-    }
-
-    /** 连续空响应时的自救：丢弃被上游风控的匿名播放身份，重新注册后再取流。 */
-    fun retryPlaybackWithNewIdentity() {
-        com.hongguo.api.service.AppSource.discardPlaybackIdentity()
-        val position = state.value.episodePosition
-        if (position >= 0) playEpisode(position, restart = true)
     }
 
     fun openPlayer() {
