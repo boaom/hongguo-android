@@ -102,6 +102,7 @@ private fun GazetteKicker(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun GazetteHome(state: HongguoUiState, model: HongguoViewModel) {
     val items = state.home.items
@@ -121,13 +122,14 @@ internal fun GazetteHome(state: HongguoUiState, model: HongguoViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("红果小报", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Black,
                         fontFamily = FontFamily.Serif, letterSpacing = 3.sp,
-                        modifier = Modifier.testTag("gazette_masthead"))
+                        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = model::toggleHomeTiming)
+                            .testTag("gazette_masthead"))
                     Text("${gazetteIssue()} · ${gazetteDate()}", color = Muted, fontSize = 10.sp)
                 }
                 GazetteRule(Modifier.padding(top = 8.dp))
             }
         }
-        if (BuildConfig.DEBUG) item { GazetteTimingLine() }
+        item { GazetteTimingLine() }
         item {
             // 栏目页签：综合 / 新剧 / 漫剧 / 推荐。
             val tabs = rememberTabIndicator()
@@ -230,7 +232,7 @@ internal fun GazetteHome(state: HongguoUiState, model: HongguoViewModel) {
     }
 }
 
-/** Debug only: last 推荐 round timing (numbers only). Long-press copies it. */
+/** Opt-in (long-press the masthead): last 推荐 round timing (numbers only). Long-press the block copies it. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GazetteTimingLine() {

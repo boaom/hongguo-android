@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Debug-only timing of the home 推荐 round: one line per HTTP round trip plus the round total. Numbers only (host
+ * Opt-in timing of the home 推荐 round: one line per HTTP round trip plus the round total. Numbers only (host
  * index, milliseconds, bytes, server code); no URLs, identities or response text, so it is safe to show and copy.
  */
 internal object HomeTiming {
@@ -15,8 +15,15 @@ internal object HomeTiming {
     private val mutableSummary = MutableStateFlow("")
     val summary: StateFlow<String> = mutableSummary.asStateFlow()
 
-    /** Only the debug build records; release builds pay nothing but a flag check. */
-    @Volatile var enabled: Boolean = false
+    /** Off by default in every build; the user switches it on by long-pressing the masthead. Off costs a flag check. */
+    private val mutableEnabled = MutableStateFlow(false)
+    val enabledFlow: StateFlow<Boolean> = mutableEnabled.asStateFlow()
+    var enabled: Boolean
+        get() = mutableEnabled.value
+        set(value) {
+            mutableEnabled.value = value
+            if (!value) { steps.clear(); mutableSummary.value = "" }
+        }
 
     fun beginRound() {
         if (!enabled) return

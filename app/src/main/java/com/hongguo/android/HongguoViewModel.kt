@@ -434,10 +434,9 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
-        if (BuildConfig.DEBUG) {
-            HomeTiming.enabled = true
-            GuessFeedClient.onStep = HomeTiming::step
-        }
+        // Off by default in every build; toggled by long-pressing the Gazette masthead and remembered.
+        HomeTiming.enabled = preferences.getBoolean(TIMING_PREFERENCE, false)
+        GuessFeedClient.onStep = HomeTiming::step
         // Read the recommendation history file off the main thread before the first request needs it.
         viewModelScope.launch(Dispatchers.IO) { runCatching { recommendationHistory.recent(accounts.recommendationHistoryKey(accounts.ownerKey)) } }
         viewModelScope.launch {
@@ -627,6 +626,13 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             return retry
         }
         return page
+    }
+
+    /** Show or hide the recommendation timing block under the Gazette masthead. */
+    fun toggleHomeTiming() {
+        val next = !HomeTiming.enabled
+        HomeTiming.enabled = next
+        preferences.edit().putBoolean(TIMING_PREFERENCE, next).apply()
     }
 
     fun changeGenre(genre: String) {
@@ -1771,6 +1777,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 }
 
+private const val TIMING_PREFERENCE = "home_timing"
 private const val PREF_SEARCH_HISTORY = "search_history"
 private const val MAX_SEARCH_HISTORY = 15
 
