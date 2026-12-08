@@ -27,6 +27,11 @@ internal class GuessFeedPager(
     private val historyKey: String = "anonymous",
     /** A relaxed round: starts with an empty dedupe window (neither [previous] nor the disk history is read). */
     private val ignoreHistory: Boolean = false,
+    /**
+     * Only the most recent [recentWindow] ids count as already seen (0 = the whole history). A long history makes
+     * most server batches look repeated, and each repeated batch costs a full round trip.
+     */
+    private val recentWindow: Int = 0,
 ) {
     private val cursor = GuessCursor()
     private val seen: LinkedHashSet<String> = LinkedHashSet<String>().apply {
@@ -36,13 +41,19 @@ internal class GuessFeedPager(
     private var restored = false
 
     val rememberedCount get() = seen.size
+    /** Size of the merged history before any [recentWindow] cut; 0 until the first [next]. */
+    var historySize = 0
+        private set
 
     suspend fun next(): DramaPage {
         if (!restored) {
             val saved = if (ignoreHistory) emptyList()
                 else history?.let { withContext(Dispatchers.IO) { it.recent(historyKey) } }.orEmpty()
             val merged = RecommendationHistory.normalized(saved + seen)
-            seen.clear(); seen.addAll(merged); restored = true
+            historySize = merged.size
+            seen.clear()
+            seen.addAll(if (recentWindow > 0) merged.takeLast(recentWindow) else merged)
+            restored = true
         }
         currentCoroutineContext().ensureActive()
         val target = if (served == 0) 1 else TARGET
@@ -78,6 +89,9 @@ internal class GuessFeedPager(
         const val MAX_REQUESTS = 3
         const val MAX_OFFSET = 600
         const val SEEN_LIMIT = RecommendationHistory.LIMIT
+        /** Above this many remembered works the first page only dedupes against the latest [RECENT_WINDOW]. */
+        const val LONG_HISTORY = 300
+        const val RECENT_WINDOW = 60
     }
 }
 

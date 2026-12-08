@@ -169,4 +169,37 @@ class GuessFeedPagerTest {
         val relaxed = GuessFeedPager("a", fetch, history = history, historyKey = "k", ignoreHistory = true)
         assertEquals(listOf(card(1).series.id), relaxed.next().items.map { it.id })
     }
+
+    @Test fun recentWindowOnlyDedupesAgainstTheLatestWorksOfALongHistory() = runBlocking {
+        val directory = temporary.newFolder()
+        val history = RecommendationHistory(directory)
+        // 400 works remembered; the server keeps answering with the oldest ones (1..6) plus one unseen work.
+        history.remember("k", (1..400).map { 1000 + it }.map { it.toString().padStart(15, '7') })
+        var requests = 0
+        val oldest = (1001..1006).map { it.toString().padStart(15, '7') }
+        val unseen = "7".repeat(15) + "9"
+        fun series(id: String) = GuessCard(Series(id, "剧"), 10)
+        val pager = GuessFeedPager(null, { _, cursor ->
+            requests++; cursor.offset++
+            GuessBatch((oldest + unseen).map(::series), "srv")
+        }, history = history, historyKey = "k", recentWindow = GuessFeedPager.RECENT_WINDOW)
+        val page = pager.next()
+        assertEquals(1, requests)
+        assertTrue("最近窗口之外的旧作品可再次出现", page.items.map { it.id }.containsAll(oldest))
+        assertEquals(400, pager.historySize)
+    }
+
+    @Test fun fullHistoryStillFiltersEveryRememberedWork() = runBlocking {
+        val directory = temporary.newFolder()
+        val history = RecommendationHistory(directory)
+        val ids = (1001..1400).map { it.toString().padStart(15, '7') }
+        history.remember("k", ids)
+        var requests = 0
+        val pager = GuessFeedPager(null, { _, cursor ->
+            requests++; cursor.offset++
+            GuessBatch(ids.take(6).map { GuessCard(Series(it, "剧"), 10) }, "srv")
+        }, history = history, historyKey = "k")
+        assertTrue(pager.next().items.isEmpty())
+        assertEquals(GuessFeedPager.MAX_REQUESTS, requests)
+    }
 }

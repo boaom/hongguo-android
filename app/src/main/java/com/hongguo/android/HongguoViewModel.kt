@@ -605,16 +605,22 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
 
     /** Signed in: the account's own feed; otherwise the anonymous one. A changed owner restarts the round. */
     private suspend fun guessPage(append: Boolean, owner: String?): DramaPage {
+        val historyKey = accounts.recommendationHistoryKey(owner)
+        // A long history makes most batches look repeated and every repeat costs a round trip (measured ~2 s each),
+        // so a fresh round only dedupes against the latest works.
+        val longHistory = !append &&
+            withContext(Dispatchers.IO) { recommendationHistory.recent(historyKey).size } > GuessFeedPager.LONG_HISTORY
         val pager = guessPager?.takeIf { append && it.owner == owner }
-            ?: GuessFeedPager(owner, accounts::recommendations, previous = guessPager, history = recommendationHistory,
-                historyKey = accounts.recommendationHistoryKey(owner)).also { guessPager = it }
+            ?: GuessFeedPager(owner, accounts::recommendations, previous = guessPager.takeUnless { longHistory },
+                history = recommendationHistory, historyKey = historyKey,
+                recentWindow = if (longHistory) GuessFeedPager.RECENT_WINDOW else 0).also { guessPager = it }
         val page = pager.next()
         if (!append && page.items.isEmpty() && pager.rememberedCount > 0) {
             // 只回到已看过的作品：放宽一次去重（不读历史、不沿用本轮已看列表）重新取。新取到的作品仍会写回历史，
             // 之后的分页沿用这个放宽后的分页器。放宽后仍为空才说明，不把旧批次当新推荐重播。
-            val remembered = pager.rememberedCount
+            val remembered = maxOf(pager.rememberedCount, pager.historySize)
             val relaxed = GuessFeedPager(owner, accounts::recommendations, history = recommendationHistory,
-                historyKey = accounts.recommendationHistoryKey(owner), ignoreHistory = true)
+                historyKey = historyKey, ignoreHistory = true)
             val retry = relaxed.next()
             if (retry.items.isEmpty()) throw NoNewRecommendationsException(remembered)
             guessPager = relaxed
