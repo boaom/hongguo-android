@@ -157,4 +157,16 @@ class GuessFeedPagerTest {
         try { request.await(); fail("Cancelled batch was accepted") } catch (_: CancellationException) { }
         assertTrue(history.recent("anonymous").isEmpty())
     }
+
+    @Test fun relaxedPagerIgnoresPreviousDedupeAndDiskHistory() = runBlocking {
+        val directory = temporary.newFolder()
+        val history = RecommendationHistory(directory)
+        val fetch: suspend (String?, GuessCursor) -> GuessBatch = { _, cursor -> cursor.offset++; GuessBatch(listOf(card(1)), "srv") }
+        val first = GuessFeedPager("a", fetch, history = history, historyKey = "k")
+        assertEquals(1, first.next().items.size)
+        val strict = GuessFeedPager("a", fetch, previous = first, history = history, historyKey = "k")
+        assertTrue(strict.next().items.isEmpty())
+        val relaxed = GuessFeedPager("a", fetch, history = history, historyKey = "k", ignoreHistory = true)
+        assertEquals(listOf(card(1).series.id), relaxed.next().items.map { it.id })
+    }
 }

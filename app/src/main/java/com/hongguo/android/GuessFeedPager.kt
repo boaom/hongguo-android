@@ -25,9 +25,13 @@ internal class GuessFeedPager(
     previous: GuessFeedPager? = null,
     private val history: RecommendationHistory? = null,
     private val historyKey: String = "anonymous",
+    /** A relaxed round: starts with an empty dedupe window (neither [previous] nor the disk history is read). */
+    private val ignoreHistory: Boolean = false,
 ) {
     private val cursor = GuessCursor()
-    private val seen: LinkedHashSet<String> = LinkedHashSet<String>().apply { if (previous != null && previous.owner == owner) addAll(previous.seen) }
+    private val seen: LinkedHashSet<String> = LinkedHashSet<String>().apply {
+        if (!ignoreHistory && previous != null && previous.owner == owner) addAll(previous.seen)
+    }
     private var served = 0
     private var restored = false
 
@@ -35,7 +39,8 @@ internal class GuessFeedPager(
 
     suspend fun next(): DramaPage {
         if (!restored) {
-            val saved = history?.let { withContext(Dispatchers.IO) { it.recent(historyKey) } }.orEmpty()
+            val saved = if (ignoreHistory) emptyList()
+                else history?.let { withContext(Dispatchers.IO) { it.recent(historyKey) } }.orEmpty()
             val merged = RecommendationHistory.normalized(saved + seen)
             seen.clear(); seen.addAll(merged); restored = true
         }

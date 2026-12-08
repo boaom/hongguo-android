@@ -248,6 +248,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private val recommendationHistory = RecommendationHistory(application.filesDir.resolve("recommendations"))
     private val homeCache = HomeFeedCache(application.filesDir.resolve("home-cache"))
     private var cachePainted = false
+    /** Which (feed, owner) the cards currently in [HongguoUiState.home] belong to. */
+    private var homeShownFor: Pair<HomeFeed, String?>? = null
     private var relatedJob: Job? = null
     private var categoryJob: Job? = null
     private var filtersJob: Job? = null
@@ -548,7 +550,14 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         val version = ++homeVersion
         homeJob?.cancel()
         val previous = if (continuing) current.home else FeedState()
-        mutableState.update { it.copy(home = previous.copy(loading = !continuing, loadingMore = continuing, error = null)) }
+        // A refresh of the same feed keeps what is on screen until the new round answers or fails.
+        val shown = if (!continuing && current.home.loaded && homeShownFor == (current.homeFeed to owner)) current.home.items
+            else emptyList()
+        mutableState.update {
+            it.copy(home = previous.copy(items = if (continuing) previous.items else shown,
+                loading = !continuing, loadingMore = continuing, error = null,
+                loaded = if (continuing) previous.loaded else shown.isNotEmpty()))
+        }
         homeJob = viewModelScope.launch {
             // Cold start: show the last round's cards at once while the network round runs. They are replaced by
             // the fresh page, and dropped again if that fails with nothing to show.
@@ -558,6 +567,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 val cached = withContext(Dispatchers.IO) { homeCache.read(owner) }
                 if (cached.isNotEmpty() && version == homeVersion && isActive) {
                     showedCache = true
+                    homeShownFor = current.homeFeed to owner
                     mutableState.update {
                         it.copy(home = FeedState(items = cached, loading = true, hasMore = false, loaded = true))
                     }
@@ -569,13 +579,14 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 mergePage(previous, page, continuing)
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                val keep = if (showedCache) state.value.home.items else previous.items
+                val keep = if (continuing) previous.items else state.value.home.items
                 previous.copy(items = keep, loading = false, loadingMore = false, loaded = true,
                     error = readableFailure(error, if (guess) "加载推荐" else "加载首页"))
             }
             if (version != homeVersion || !currentCoroutineContext().isActive) return@launch
             if (guess && owner != accounts.ownerKey) refreshHome()
             else {
+                homeShownFor = current.homeFeed to owner
                 mutableState.update { it.copy(home = home) }
                 if (guess && !continuing && home.error == null && home.items.isNotEmpty()) {
                     val snapshot = home.items
@@ -591,9 +602,17 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             ?: GuessFeedPager(owner, accounts::recommendations, previous = guessPager, history = recommendationHistory,
                 historyKey = accounts.recommendationHistoryKey(owner)).also { guessPager = it }
         val page = pager.next()
-        // 重建分页仍只回到已看过的作品时直接说明，不把旧批次当新推荐重播。
-        if (!append && page.items.isEmpty() && pager.rememberedCount > 0)
-            throw NoNewRecommendationsException(pager.rememberedCount)
+        if (!append && page.items.isEmpty() && pager.rememberedCount > 0) {
+            // 只回到已看过的作品：放宽一次去重（不读历史、不沿用本轮已看列表）重新取。新取到的作品仍会写回历史，
+            // 之后的分页沿用这个放宽后的分页器。放宽后仍为空才说明，不把旧批次当新推荐重播。
+            val remembered = pager.rememberedCount
+            val relaxed = GuessFeedPager(owner, accounts::recommendations, history = recommendationHistory,
+                historyKey = accounts.recommendationHistoryKey(owner), ignoreHistory = true)
+            val retry = relaxed.next()
+            if (retry.items.isEmpty()) throw NoNewRecommendationsException(remembered)
+            guessPager = relaxed
+            return retry
+        }
         return page
     }
 
