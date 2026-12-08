@@ -160,15 +160,13 @@ internal fun GazetteHome(state: HongguoUiState, model: HongguoViewModel) {
                 }
             }
         }
-        if (state.home.loading && items.isEmpty()) item {
-            Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                Text("正在排版…", Modifier.padding(start = 12.dp), color = Muted, fontSize = 14.sp)
-            }
-        }
+        if (state.home.loading && items.isEmpty()) item { GazetteSkeleton(headline = true, flashes = 3, rank = 0) }
         if (state.home.loaded && !state.home.loading && items.isEmpty() && state.home.error == null)
             item { EmptyPrompt("这一版暂无稿件", "可以刷新，或切换上方栏目。") }
+        // 首批稿件先上版；速递与榜单在后续页到达前用占位撑住版面，避免整版一次性跳出来。
+        val filling = state.home.items.isNotEmpty() && state.home.error == null &&
+            (state.home.loading || state.home.loadingMore || state.home.hasMore)
+        if (filling && flashes.size < 3) item { GazetteSkeleton(headline = false, flashes = 3 - flashes.size, rank = 0) }
         if (flashes.isNotEmpty()) item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 GazetteKicker("新 剧 速 递")
@@ -211,6 +209,7 @@ internal fun GazetteHome(state: HongguoUiState, model: HongguoViewModel) {
                 }
             }
         }
+        if (filling && rest.size < 6 && flashes.size >= 3) item { GazetteSkeleton(headline = false, flashes = 0, rank = 6 - rest.size) }
         state.home.error?.let { error -> item {
             FailurePanel(error, if (items.isNotEmpty() && state.home.hasMore) model::loadMoreHome else model::refreshHome,
                 "gazette_retry")
@@ -221,6 +220,37 @@ internal fun GazetteHome(state: HongguoUiState, model: HongguoViewModel) {
         if (!state.home.loading && !state.home.hasMore && items.isNotEmpty()) item {
             Text("—— 红果小报 · ${gazetteIssue()} ——", Modifier.fillMaxWidth().padding(vertical = 6.dp),
                 color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Serif, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+/** 小报版面占位：灰块按头条 / 速递 / 榜单的真实尺寸排布，加载完成后原位替换。 */
+@Composable
+private fun GazetteSkeleton(headline: Boolean, flashes: Int, rank: Int) {
+    val block = Line.copy(alpha = .45f)
+    Column(Modifier.testTag("gazette_skeleton"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (headline) Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(1.5f).clip(RoundedCornerShape(6.dp)).background(block))
+            Box(Modifier.padding(top = 12.dp).fillMaxWidth(.8f).height(18.dp).clip(RoundedCornerShape(3.dp)).background(block))
+            Box(Modifier.padding(top = 8.dp).fillMaxWidth(.4f).height(11.dp).clip(RoundedCornerShape(3.dp)).background(block))
+        }
+        repeat(flashes) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.width(46.dp).height(61.dp).clip(RoundedCornerShape(4.dp)).background(block))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.fillMaxWidth(.85f).height(14.dp).clip(RoundedCornerShape(3.dp)).background(block))
+                    Box(Modifier.fillMaxWidth(.3f).height(10.dp).clip(RoundedCornerShape(3.dp)).background(block))
+                }
+            }
+        }
+        repeat(rank) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.width(18.dp).height(13.dp).clip(RoundedCornerShape(3.dp)).background(block))
+                Box(Modifier.width(32.dp).height(43.dp).clip(RoundedCornerShape(3.dp)).background(block))
+                Box(Modifier.weight(1f).height(13.dp).clip(RoundedCornerShape(3.dp)).background(block))
+            }
         }
     }
 }

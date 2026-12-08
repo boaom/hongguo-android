@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.hongguo.account.AccountSection
 import com.hongguo.account.AccountSessionStatus
 import com.hongguo.android.comments.EpisodeComment
@@ -245,6 +246,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private var homeJob: Job? = null
     private var guessPager: GuessFeedPager? = null
     private val recommendationHistory = RecommendationHistory(application.filesDir.resolve("recommendations"))
+    private val homeCache = HomeFeedCache(application.filesDir.resolve("home-cache"))
+    private var cachePainted = false
     private var relatedJob: Job? = null
     private var categoryJob: Job? = null
     private var filtersJob: Job? = null
@@ -428,6 +431,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        // Read the recommendation history file off the main thread before the first request needs it.
+        viewModelScope.launch(Dispatchers.IO) { runCatching { recommendationHistory.recent(accounts.recommendationHistoryKey(accounts.ownerKey)) } }
         viewModelScope.launch {
             accounts.state.map { it.profile?.id }.distinctUntilChanged().collectLatest { owner ->
                 if (state.value.selectedCard != null && detailHistoryOwner != owner) backToSearch()
@@ -545,18 +550,38 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         val previous = if (continuing) current.home else FeedState()
         mutableState.update { it.copy(home = previous.copy(loading = !continuing, loadingMore = continuing, error = null)) }
         homeJob = viewModelScope.launch {
+            // Cold start: show the last round's cards at once while the network round runs. They are replaced by
+            // the fresh page, and dropped again if that fails with nothing to show.
+            var showedCache = false
+            if (guess && !continuing && !cachePainted && current.home.items.isEmpty()) {
+                cachePainted = true
+                val cached = withContext(Dispatchers.IO) { homeCache.read(owner) }
+                if (cached.isNotEmpty() && version == homeVersion && isActive) {
+                    showedCache = true
+                    mutableState.update {
+                        it.copy(home = FeedState(items = cached, loading = true, hasMore = false, loaded = true))
+                    }
+                }
+            }
             val home = try {
                 val page = if (guess) guessPage(continuing, owner)
                     else repository.discover(current.homeFeed, previous.nextOffset, previous.items.map { it.id })
                 mergePage(previous, page, continuing)
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                previous.copy(loading = false, loadingMore = false, loaded = true,
+                val keep = if (showedCache) state.value.home.items else previous.items
+                previous.copy(items = keep, loading = false, loadingMore = false, loaded = true,
                     error = readableFailure(error, if (guess) "加载推荐" else "加载首页"))
             }
             if (version != homeVersion || !currentCoroutineContext().isActive) return@launch
             if (guess && owner != accounts.ownerKey) refreshHome()
-            else mutableState.update { it.copy(home = home) }
+            else {
+                mutableState.update { it.copy(home = home) }
+                if (guess && !continuing && home.error == null && home.items.isNotEmpty()) {
+                    val snapshot = home.items
+                    viewModelScope.launch(Dispatchers.IO) { homeCache.write(owner, snapshot) }
+                }
+            }
         }
     }
 
