@@ -1,5 +1,6 @@
 package com.hongguo.android
 
+import com.hongguo.account.protocol.GuessFeedClient
 import com.hongguo.account.protocol.RankBoard
 import com.hongguo.account.protocol.RankEntry
 import com.hongguo.account.protocol.RelatedWork
@@ -433,6 +434,10 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        if (BuildConfig.DEBUG) {
+            HomeTiming.enabled = true
+            GuessFeedClient.onStep = HomeTiming::step
+        }
         // Read the recommendation history file off the main thread before the first request needs it.
         viewModelScope.launch(Dispatchers.IO) { runCatching { recommendationHistory.recent(accounts.recommendationHistoryKey(accounts.ownerKey)) } }
         viewModelScope.launch {
@@ -558,6 +563,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 loading = !continuing, loadingMore = continuing, error = null,
                 loaded = if (continuing) previous.loaded else shown.isNotEmpty()))
         }
+        if (guess && !continuing) HomeTiming.beginRound()
         homeJob = viewModelScope.launch {
             // Cold start: show the last round's cards at once while the network round runs. They are replaced by
             // the fresh page, and dropped again if that fails with nothing to show.
@@ -584,6 +590,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                     error = readableFailure(error, if (guess) "加载推荐" else "加载首页"))
             }
             if (version != homeVersion || !currentCoroutineContext().isActive) return@launch
+            if (guess && !continuing) HomeTiming.endRound(home.items.size, home.error != null)
             if (guess && owner != accounts.ownerKey) refreshHome()
             else {
                 homeShownFor = current.homeFeed to owner

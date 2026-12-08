@@ -2,7 +2,9 @@ package com.hongguo.android
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,7 +52,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -122,6 +127,7 @@ internal fun GazetteHome(state: HongguoUiState, model: HongguoViewModel) {
                 GazetteRule(Modifier.padding(top = 8.dp))
             }
         }
+        if (BuildConfig.DEBUG) item { GazetteTimingLine() }
         item {
             // 栏目页签：综合 / 新剧 / 漫剧 / 推荐。
             val tabs = rememberTabIndicator()
@@ -222,6 +228,18 @@ internal fun GazetteHome(state: HongguoUiState, model: HongguoViewModel) {
                 color = Muted, fontSize = 11.sp, fontFamily = FontFamily.Serif, textAlign = TextAlign.Center)
         }
     }
+}
+
+/** Debug only: last 推荐 round timing (numbers only). Long-press copies it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GazetteTimingLine() {
+    val summary by HomeTiming.summary.collectAsState()
+    val clipboard = LocalClipboardManager.current
+    if (summary.isNotBlank()) Text(summary, color = Muted, fontSize = 10.sp, lineHeight = 14.sp,
+        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = {
+            clipboard.setText(AnnotatedString(summary))
+        }).testTag("gazette_timing"))
 }
 
 /** 小报版面占位：灰块按头条 / 速递 / 榜单的真实尺寸排布，加载完成后原位替换。 */

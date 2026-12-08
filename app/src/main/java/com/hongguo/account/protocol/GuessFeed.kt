@@ -98,15 +98,25 @@ class GuessFeedClient internal constructor(
                 request.url(signed.url)
                 signed.headers.forEach { (key, value) -> request.header(key, value) }
             }
+            val started = System.nanoTime()
+            var bytes = 0
             val result = try {
-                transport.execute(request.build()) { parseObject(cloudResponse(it, RESPONSE_LIMIT)) }
+                transport.execute(request.build()) {
+                    val text = cloudResponse(it, RESPONSE_LIMIT)
+                    bytes = text.length
+                    parseObject(text)
+                }
             } catch (error: AccountProtocolException) {
+                onStep?.invoke(attempt, identity != null, (System.nanoTime() - started) / 1_000_000, bytes, -1,
+                    if (error.emptyResponse) " 空响应" else " 失败")
                 // 签名请求被软拦截（200/0B）时换掉这个推荐身份，从入口在下一主机重读。
                 if (identity == null || !error.emptyResponse || attempt == hosts.lastIndex) throw error
                 forget(identity)
                 return@forEachIndexed
             }
             val code = result.optInt("code", -1)
+            onStep?.invoke(attempt, identity != null, (System.nanoTime() - started) / 1_000_000, bytes, code,
+                if (flow != null) " 续页" else "")
             if (code != 0 && attempt < hosts.lastIndex) {
                 if (identity != null && code == 110) cursor.unsigned = true
                 return@forEachIndexed
@@ -132,6 +142,8 @@ class GuessFeedClient internal constructor(
     }
 
     companion object {
+        /** Debug timing hook: (hostIndex, signed, millis, bytes, code, note). Numbers only; null in release. */
+        @Volatile var onStep: ((Int, Boolean, Long, Int, Int, String) -> Unit)? = null
         internal const val PATH = "/reading/bookapi/bookmall/tab/v1/"
         internal const val CELL_PATH = "/reading/bookapi/bookmall/cell/change/v1/"
         internal const val MAX_OFFSET = 600
