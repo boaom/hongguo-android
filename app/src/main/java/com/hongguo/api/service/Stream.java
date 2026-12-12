@@ -89,13 +89,16 @@ public final class Stream {
     }
 
     private static Path outputPath(String vid, String quality, Double publicDuration) {
+        String key = qualityOf(quality);
+        // Automatic selection now prefers resolution on devices that can decode the higher track.
+        return outputPathForKey(vid, "best".equals(key) ? "best.resolution" : key + ".exact", publicDuration);
+    }
+
+    private static Path outputPathForKey(String vid, String key, Double publicDuration) {
         if (vid == null || !vid.matches("[0-9]{1,30}")) {
             throw new IllegalArgumentException("分集编号无效");
         }
         String suffix = publicDuration == null ? ".play.mp4" : ".guest.play.mp4";
-        String key = qualityOf(quality);
-        // Manual quality preferences keep dedicated cache files separate from automatic and legacy entries.
-        if (!"best".equals(key)) key += ".exact";
         return cacheDir().resolve(vid + "_" + key + suffix);
     }
 
@@ -121,7 +124,15 @@ public final class Stream {
     }
 
     public static String cachedPath(String vid, String quality, Double publicDuration) {
-        Path out = outputPath(vid, quality, publicDuration);
+        return cachedPath(outputPath(vid, quality, publicDuration), publicDuration);
+    }
+
+    /** Old automatic files can still play when a fresh source is unavailable. */
+    public static String cachedLegacyAutomaticPath(String vid) {
+        return cachedPath(outputPathForKey(vid, "best", null), null);
+    }
+
+    private static String cachedPath(Path out, Double publicDuration) {
         synchronized (CACHE_GUARD) {
             try {
                 if (!Files.isRegularFile(out) || Files.size(out) == 0) return null;
@@ -195,10 +206,46 @@ public final class Stream {
         }
     }
 
+    /** Copy an already complete, validated cache hit into an unpublished app-owned staging file. */
+    public static boolean copyCachedForDownload(String vid, String quality, Double publicDuration, Path target,
+                                                Progress progress) throws IOException {
+        String hit = cachedPath(vid, quality, publicDuration);
+        if (hit == null) return false;
+        try {
+            copy(Paths.get(hit), target, progress);
+        } catch (java.nio.file.NoSuchFileException evicted) {
+            return false;
+        }
+        checkCancelled(progress);
+        try { validateMp4(target, true, publicDuration); }
+        catch (IOException invalid) { return false; }
+        return true;
+    }
+
+    /** Produce a complete file for offline use without adding another entry to the playback cache. */
+    public static void prepareForDownload(VideoTrack track, Path target, Progress progress) throws Exception {
+        boolean slot = false;
+        try {
+            update(progress, "waiting", 0, -1);
+            while (!(slot = PREPARATIONS.tryAcquire(200, TimeUnit.MILLISECONDS))) checkCancelled(progress);
+            checkCancelled(progress);
+            prepareTrack(track, target, progress, false);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw cancelled();
+        } finally {
+            if (slot) PREPARATIONS.release();
+        }
+    }
+
     // Package-private to allow synthetic media smoke tests without an upstream request.
     static String prepareTrack(VideoTrack track, Path out, Progress progress) throws Exception {
+        return prepareTrack(track, out, progress, true);
+    }
+
+    private static String prepareTrack(VideoTrack track, Path out, Progress progress, boolean cacheResult) throws Exception {
         Path dir = out.toAbsolutePath().normalize().getParent();
-        initializeCache(dir);
+        if (cacheResult) initializeCache(dir); else Files.createDirectories(dir);
         Path encrypted = null;
         Path raw = null;
         Path playable = null;
@@ -228,7 +275,7 @@ public final class Stream {
                 checkCancelled(progress);
                 moveAtomically(playable, out);
                 touch(out);
-                pruneCache(out);
+                if (cacheResult) pruneCache(out);
             }
             long size = Files.size(out);
             update(progress, "ready", size, size);

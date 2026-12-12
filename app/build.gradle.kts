@@ -13,8 +13,8 @@ android {
         applicationId = "com.hongguo.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("appVersionCode").orElse("55").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("0.9.1").get()
+        versionCode = providers.gradleProperty("appVersionCode").orElse("60").get().toInt()
+        versionName = providers.gradleProperty("appVersionName").orElse("0.9.3-beta.4").get()
         // 更新源指向自己的仓库，避免弹出上游更新提示（签名与分发渠道都不同）。
         buildConfigField("String", "UPDATE_REPOSITORY", "\"boaom/hongguo-android\"")
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"https://github.com/boaom/hongguo-android/releases/latest/download/update.json\"")
@@ -43,11 +43,16 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("fixed")
         }
         debug {
-            // App 目前分发 debug 包；有固定签名时也用它，否则回退默认 debug 签名。
+            // 有固定签名时 debug 也用它，否则回退默认 debug 签名。
             if (!System.getenv("SIGNING_KEYSTORE_B64").isNullOrBlank() ||
                 !System.getenv("SIGNING_KEYSTORE_FILE").isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("fixed")
@@ -73,7 +78,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.2")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
@@ -81,7 +85,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.8.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

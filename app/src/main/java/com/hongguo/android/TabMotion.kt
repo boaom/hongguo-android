@@ -6,6 +6,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -13,12 +17,19 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.Dp
@@ -26,6 +37,9 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.sin
 
 /**
@@ -98,6 +112,40 @@ internal fun Modifier.slidingIndicator(state: TabIndicatorState, selected: Any, 
     }
 }
 
+/**
+ * Short underline that tracks a pager's live fractional position inside [drawBehind],
+ * gliding continuously under the finger during swipes and stretching gently mid-transition.
+ */
+internal fun Modifier.pagerSlidingIndicator(
+    state: TabIndicatorState,
+    keys: List<Any>,
+    position: () -> Float,
+    color: Color,
+    width: Dp? = 18.dp,
+    height: Dp = 3.dp,
+    bottom: Dp = 0.dp,
+): Modifier = drawBehind {
+    if (keys.isEmpty()) return@drawBehind
+    val p = position().coerceIn(0f, keys.lastIndex.toFloat())
+    val fromIndex = floor(p).toInt().coerceIn(0, keys.lastIndex)
+    val toIndex = ceil(p).toInt().coerceIn(0, keys.lastIndex)
+    val fromBounds = state.bounds[keys[fromIndex]] ?: return@drawBehind
+    val toBounds = state.bounds[keys[toIndex]] ?: fromBounds
+    val frac = (p - fromIndex).coerceIn(0f, 1f)
+    val left = fromBounds.first + (toBounds.first - fromBounds.first) * frac
+    val tabWidth = fromBounds.second + (toBounds.second - fromBounds.second) * frac
+    val stretch = sin(PI * frac).toFloat()
+    val base = width?.toPx() ?: tabWidth
+    val w = base * (1f + .7f * stretch)
+    val h = height.toPx()
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(left + (tabWidth - w) / 2f, size.height - h - bottom.toPx()),
+        size = Size(w, h),
+        cornerRadius = CornerRadius(h / 2f),
+    )
+}
+
 /** Filled capsule behind the selected segment of a segmented control, sliding between segments. */
 @Composable
 internal fun Modifier.slidingPill(state: TabIndicatorState, selected: Any, color: Color, corner: Dp,
@@ -122,4 +170,106 @@ internal fun animatedTabSize(selected: Boolean, on: TextUnit, off: TextUnit): Te
     val size by animateFloatAsState(if (selected) on.value else off.value,
         spring(dampingRatio = .8f, stiffness = Spring.StiffnessMediumLow), label = "tab_label_size")
     return size.sp
+}
+
+/** Left-to-right order shared by the home tabs and horizontal swipes. */
+internal val HomeFeedOrder = listOf(HomeFeed.LATEST, HomeFeed.LIVE_ACTION, HomeFeed.COMIC, HomeFeed.GUESS)
+
+@Composable
+internal fun Modifier.revealSelectedHomeFeed(selected: Boolean): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(selected) {
+        if (selected) requester.bringIntoView()
+    }
+    return bringIntoViewRequester(requester)
+}
+
+/** Returns the adjacent home channel for a horizontal swipe (`deltaX > 0` drags right -> previous tab). */
+internal fun adjacentHomeFeed(current: HomeFeed, deltaX: Float): HomeFeed? {
+    val index = HomeFeedOrder.indexOf(current)
+    if (index < 0 || deltaX == 0f) return null
+    val next = if (deltaX > 0f) index - 1 else index + 1
+    return HomeFeedOrder.getOrNull(next)
+}
+
+/**
+ * Horizontal swipe gesture to switch between [HomeFeedOrder] channels on any Home screen.
+ * Runs on [PointerEventPass.Main] so child horizontal scrollers (e.g. continue-watching rails) claim drags first,
+ * ignores system edge-back zones, and yields immediately to vertical scrolls or multi-touch gestures.
+ */
+internal fun Modifier.homeFeedSwipe(
+    current: HomeFeed,
+    enabled: Boolean = true,
+    onSwitch: (HomeFeed) -> Unit,
+): Modifier = composed {
+    val latestFeed by rememberUpdatedState(current)
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestSwitch by rememberUpdatedState(onSwitch)
+    pointerInput(Unit) {
+        val touchSlop = viewConfiguration.touchSlop
+        val edgeMarginPx = 20.dp.toPx()
+        val distanceThresholdPx = 64.dp.toPx()
+        val flingDistancePx = 32.dp.toPx()
+        val flingVelocityPx = 650f
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (!latestEnabled) return@awaitEachGesture
+            val width = size.width.toFloat()
+            if (width > edgeMarginPx * 3f && (down.position.x < edgeMarginPx || down.position.x > width - edgeMarginPx)) {
+                return@awaitEachGesture
+            }
+            val pointerId = down.id
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPointerInputChange(down)
+            var totalDx = 0f
+            var totalDy = 0f
+            var lockedHorizontal = false
+            var cancelled = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.size > 1) {
+                    cancelled = true
+                    break
+                }
+                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                if (!change.pressed) {
+                    velocityTracker.addPointerInputChange(change)
+                    break
+                }
+                if (change.isConsumed && !lockedHorizontal) {
+                    cancelled = true
+                    break
+                }
+                val delta = change.positionChange()
+                totalDx += delta.x
+                totalDy += delta.y
+                velocityTracker.addPointerInputChange(change)
+                if (!lockedHorizontal) {
+                    if (abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx)) {
+                        cancelled = true
+                        break
+                    }
+                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.5f) {
+                        if (adjacentHomeFeed(latestFeed, totalDx) == null) {
+                            cancelled = true
+                            break
+                        }
+                        lockedHorizontal = true
+                        change.consume()
+                    }
+                } else {
+                    change.consume()
+                }
+            }
+            if (!cancelled && lockedHorizontal && latestEnabled) {
+                val vx = velocityTracker.calculateVelocity().x
+                val committed = abs(totalDx) >= distanceThresholdPx ||
+                    (abs(totalDx) >= flingDistancePx && abs(vx) >= flingVelocityPx && (totalDx * vx) > 0f)
+                if (committed) {
+                    adjacentHomeFeed(latestFeed, totalDx)?.let(latestSwitch)
+                }
+            }
+        }
+    }
 }

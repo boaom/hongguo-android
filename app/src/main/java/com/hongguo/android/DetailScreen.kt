@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.platform.LocalView
@@ -131,6 +132,7 @@ private fun CinemaDetailContent(
     var summaryExpanded by rememberSaveable(card.id) { mutableStateOf(false) }
     var posterPreviewOpen by rememberSaveable(card.id) { mutableStateOf(false) }
     var reviewsOpen by rememberSaveable(card.id) { mutableStateOf(false) }
+    var downloadPickerOpen by rememberSaveable(card.id) { mutableStateOf(false) }
     // Adaptive portrait ratio matching the poster's intrinsic ratio (defaults to 3:4 = 0.75f).
     var posterRatio by remember(coverUrl) { mutableFloatStateOf(0.75f) }
 
@@ -145,15 +147,31 @@ private fun CinemaDetailContent(
     val episodeLabel = detail?.episodes?.getOrNull(state.episodePosition)?.index
         ?: detail?.episodes?.firstOrNull()?.index
 
+    val allDownloads by model.downloadManager.downloads.collectAsStateWithLifecycle()
+    val downloadedEpisodeIds = remember(card.id, allDownloads) {
+        allDownloads.filter { it.series.id == card.id && it.state == DownloadState.COMPLETED }
+            .mapTo(HashSet()) { it.episode.id }
+    }
+    val activeDownloadCount = remember(card.id, allDownloads) {
+        allDownloads.count { it.series.id == card.id && it.state in setOf(DownloadState.QUEUED, DownloadState.DOWNLOADING) }
+    }
+
     val episodes: LazyListScope.() -> Unit = {
         if (detail != null) {
-            detailEpisodes(detail, state.episodePosition, range, reverseOrder,
+            detailEpisodes(
+                detail = detail,
+                episodePosition = state.episodePosition,
+                range = range,
+                reverseOrder = reverseOrder,
+                downloadedEpisodeIds = downloadedEpisodeIds,
+                activeDownloadCount = activeDownloadCount,
                 onRange = { range = it },
                 onToggleSort = {
                     reverseOrder = !reverseOrder
                     range = -1
                 },
                 onPlay = model::playEpisode,
+                onDownload = { downloadPickerOpen = true },
             )
         }
     }
@@ -427,6 +445,21 @@ private fun CinemaDetailContent(
             initialPage = state.reviewFirstPage, onDismiss = { reviewsOpen = false },
             pageLoader = { offset -> model.loadSeriesReviews(card.id, offset) },
         )
+        if (downloadPickerOpen && pageActive && detail.episodes.isNotEmpty()) {
+            val downloadDetail = if (detail.cover == coverUrl) detail else detail.copy(cover = coverUrl)
+            DownloadEpisodePicker(
+                detail = downloadDetail,
+                quality = state.playbackQuality,
+                manager = model.downloadManager,
+                currentEpisodeIndex = state.episodePosition.coerceAtLeast(0),
+                onOpenManager = {
+                    downloadPickerOpen = false
+                    model.closeDetail()
+                    model.openDownloadManager()
+                },
+                onDismiss = { downloadPickerOpen = false },
+            )
+        }
     }
 
     if (posterPreviewOpen && coverUrl.isNotBlank()) {
@@ -597,9 +630,12 @@ private fun LazyListScope.detailEpisodes(
     episodePosition: Int,
     range: Int,
     reverseOrder: Boolean,
+    downloadedEpisodeIds: Set<String>,
+    activeDownloadCount: Int,
     onRange: (Int) -> Unit,
     onToggleSort: () -> Unit,
     onPlay: (Int) -> Unit,
+    onDownload: () -> Unit,
 ) {
     if (detail.episodes.isEmpty()) return
     val orderedIndices = if (reverseOrder) detail.episodes.indices.reversed() else detail.episodes.indices.toList()
@@ -650,6 +686,24 @@ private fun LazyListScope.detailEpisodes(
                     Text(if (reverseOrder) "倒序" else "正序", color = Muted, fontSize = 12.sp)
                 }
             }
+            val downloadLabel = when {
+                activeDownloadCount > 0 -> "缓存中"
+                downloadedEpisodeIds.isNotEmpty() -> "已下${downloadedEpisodeIds.size}"
+                else -> "下载"
+            }
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(SoftOrange)
+                    .clickable(onClick = onDownload)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("detail_download"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(AppIcons.Download, null, Modifier.size(14.dp), tint = AccentInk)
+                Text(downloadLabel, color = AccentInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
         }
     }
 
@@ -661,13 +715,14 @@ private fun LazyListScope.detailEpisodes(
         ) {
             row.forEach { index ->
                 val selected = episodePosition == index
+                val cached = detail.episodes[index].id in downloadedEpisodeIds
                 Surface(
                     onClick = { onPlay(index) },
                     shape = RoundedCornerShape(10.dp),
                     color = if (selected) Orange else Cream,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("episode_$index"),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             text = "${detail.episodes[index].index}",
                             color = if (selected) OnOrange else Ink,
@@ -675,6 +730,16 @@ private fun LazyListScope.detailEpisodes(
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             modifier = Modifier.padding(vertical = 10.dp),
                         )
+                        if (cached) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) OnOrange else StatusOk)
+                            )
+                        }
                     }
                 }
             }

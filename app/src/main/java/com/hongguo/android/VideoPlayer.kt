@@ -1,22 +1,41 @@
 package com.hongguo.android
 
 import android.content.Context
-import android.media.audiofx.DynamicsProcessing
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -30,34 +49,31 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.hongguo.api.service.Stream
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Keep the selected track when the device's first advertised decoder fails to initialize.
- * Uses float PCM audio output and disables OEM spatializer pumping so stereo dialogue stays
- * clean and steady without 16-bit clipping or dynamic-range fluctuations.
+ * Both feed preview and full-screen playback share this audio pipeline without session-level
+ * DynamicsProcessing (which declares EFFECT_FLAG_VOLUME_CTRL and overrides mixer volume scaling
+ * inconsistently on Android 15+/ColorOS AIDL audio HALs).
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun createVideoPlayer(context: Context, loadControl: DefaultLoadControl): ExoPlayer {
     val app = context.applicationContext
-    val renderers = object : DefaultRenderersFactory(app) {
-        override fun buildAudioSink(
-            context: Context,
-            enableFloatOutput: Boolean,
-            enableAudioTrackPlaybackParams: Boolean,
-        ): AudioSink = DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(true)
-            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .build()
-    }.setEnableDecoderFallback(true)
+    // Media3's default PCM output lets Sonic adjust playback speed while preserving pitch.
+    val renderers = DefaultRenderersFactory(app).setEnableDecoderFallback(true)
     val audioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -68,55 +84,6 @@ internal fun createVideoPlayer(context: Context, loadControl: DefaultLoadControl
         .setAudioAttributes(audioAttributes, true)
         .setHandleAudioBecomingNoisy(true)
         .build()
-}
-
-/**
- * Soft peak limiter attached to the player's audio session on API 28+.
- * Prevents digital peak clipping ("微破损") on phone speakers without applying aggressive
- * compression that would pump dialogue volume up and down.
- */
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private class PlaybackAudioStabilizer {
-    private var effect: DynamicsProcessing? = null
-    private var boundSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-
-    fun attach(audioSessionId: Int) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
-        if (audioSessionId == boundSessionId && effect != null) return
-        release()
-        boundSessionId = audioSessionId
-        effect = runCatching {
-            val config = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                /* channelCount = */ 2,
-                /* preEqInUse = */ false, 0,
-                /* mbcInUse = */ false, 0,
-                /* postEqInUse = */ false, 0,
-                /* limiterInUse = */ true,
-            ).build()
-            DynamicsProcessing(0, audioSessionId, config).apply {
-                val limiter = DynamicsProcessing.Limiter(
-                    /* inUse = */ true,
-                    /* enabled = */ true,
-                    /* linkGroup = */ 0,
-                    /* attackTime = */ 3f,
-                    /* releaseTime = */ 60f,
-                    /* ratio = */ 10f,
-                    /* threshold = */ -1.5f,
-                    /* postGain = */ 0f,
-                )
-                setLimiterAllChannelsTo(limiter)
-                enabled = true
-            }
-        }.getOrNull()
-    }
-
-    fun release() {
-        runCatching { effect?.release() }
-        effect = null
-        boundSessionId = C.AUDIO_SESSION_ID_UNSET
-    }
 }
 
 internal data class VideoPlaybackUi(
@@ -133,38 +100,221 @@ internal data class VideoPlaybackUi(
     /** Displayed picture size (pixel aspect applied); 0 until the first video format is known. */
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    /** Checks the live media while Compose is stopped and its snapshots cannot follow background auto-next. */
+    val matchesRequest: (Long) -> Boolean = { false },
 )
 
 internal fun hasBufferForNextEpisode(bufferedAheadMs: Long, remainingMs: Long): Boolean =
     bufferedAheadMs >= 5_000 || (remainingMs > 0 && bufferedAheadMs >= remainingMs)
 
-private class ActiveMediaSlot(
+internal class ActiveMediaSlot(
     val video: PreparedVideo,
     val handle: VideoSourceHandle,
     val pinnedPath: String?,
+    val sourceMediaId: String,
 )
 
+/** Owns the player and its retained media slot until either screen claims them. */
+internal class ImmersivePlaybackMedia(
+    val player: ExoPlayer,
+    val slot: ActiveMediaSlot,
+    val quality: String,
+) {
+    private var released = false
+
+    fun release() {
+        if (released) return
+        released = true
+        runCatching { slot.handle.cancelActiveReads() }
+        try {
+            player.release()
+        } finally {
+            releaseMediaSlot(slot)
+        }
+    }
+}
+
+/** Moves the current player between the visible feed and a player opened from that card. */
+internal class ImmersivePlaybackHandoff {
+    private data class Route(val cardId: String, val ownerId: String?)
+
+    private var route: Route? = null
+    private var offer: ImmersivePlaybackMedia? = null
+    private var returned: ImmersivePlaybackMedia? = null
+    private var closeActivePlayer: ((Boolean) -> ImmersivePlaybackMedia?)? = null
+    var surfacePlayer: ExoPlayer? by mutableStateOf(null)
+        private set
+    var surfaceHasFrame: Boolean by mutableStateOf(false)
+        private set
+    private var surfaceCardId: String? by mutableStateOf(null)
+    private var hostedView: WeakReference<PlayerView>? = null
+    var hostBoundsInWindow by mutableStateOf(Rect.Zero)
+        internal set
+    var surfaceViewport: Rect? by mutableStateOf(null)
+        private set
+
+    fun isSurfaceRoute(cardId: String): Boolean = route?.cardId == cardId
+    fun hasSurfaceFor(cardId: String): Boolean = surfaceCardId == cardId
+
+    fun bindSurfaceView(view: PlayerView) {
+        if (hostedView?.get() !== view) hostedView = WeakReference(view)
+    }
+
+    fun unbindSurfaceView(view: PlayerView) {
+        if (hostedView?.get() === view) hostedView = null
+    }
+
+    fun renderedView(cardId: String, player: ExoPlayer): PlayerView? {
+        if (!surfaceHasFrame || surfaceCardId != cardId || surfacePlayer !== player) return null
+        return hostedView?.get()?.takeIf { it.player === player && it.isAttachedToWindow }
+    }
+
+    fun attachSurface(player: ExoPlayer, cardId: String) {
+        if (surfacePlayer === player) return
+        surfaceViewport = null
+        surfaceHasFrame = false
+        surfacePlayer = player
+        surfaceCardId = cardId
+    }
+
+    fun surfaceFrameRendered(player: ExoPlayer) {
+        if (surfacePlayer === player) surfaceHasFrame = true
+    }
+
+    fun updateSurfaceViewport(player: ExoPlayer, bounds: Rect?) {
+        if (surfacePlayer === player) surfaceViewport = bounds
+    }
+
+    fun detachSurface(player: ExoPlayer) {
+        if (surfacePlayer !== player) return
+        surfacePlayer = null
+        surfaceCardId = null
+        surfaceViewport = null
+        surfaceHasFrame = false
+    }
+
+    fun releaseMedia(media: ImmersivePlaybackMedia) {
+        detachSurface(media.player)
+        media.release()
+    }
+
+    fun begin(cardId: String, ownerId: String?, media: ImmersivePlaybackMedia?) {
+        clear()
+        route = Route(cardId, ownerId)
+        offer = media
+        media?.let { updateSurfaceViewport(it.player, null) }
+    }
+
+    /** Gives the ViewModel an independent reference to the offered source. */
+    fun offeredVideo(episodeId: String, quality: String): PreparedVideo? {
+        val media = offer ?: return null
+        val video = media.slot.video
+        if (video.episodeId != episodeId || media.quality != quality || video.session?.retain() == false) {
+            discardOffer()
+            return null
+        }
+        return video
+    }
+
+    fun takeForPlayer(video: PreparedVideo, quality: String): ImmersivePlaybackMedia? {
+        val media = offer ?: return null
+        offer = null
+        val offered = media.slot.video
+        if (quality == media.quality && video.episodeId == offered.episodeId && video.path == offered.path &&
+            video.session === offered.session && media.player.playerError == null &&
+            media.player.currentMediaItem?.mediaId == media.slot.sourceMediaId) return media
+        releaseMedia(media)
+        return null
+    }
+
+    fun isReturningReadyMedia(cardId: String, ownerId: String?, quality: String): Boolean =
+        route == Route(cardId, ownerId) && returned?.let {
+            it.quality == quality && it.player.playerError == null && it.player.playbackState == Player.STATE_READY
+        } == true
+
+    fun takeForFeed(cardId: String, ownerId: String?, quality: String): ImmersivePlaybackMedia? {
+        val media = returned ?: return null
+        returned = null
+        val matches = route == Route(cardId, ownerId) && media.quality == quality
+        clear()
+        if (matches && media.player.playerError == null) return media
+        releaseMedia(media)
+        return null
+    }
+
+    fun registerPlayerClose(close: (Boolean) -> ImmersivePlaybackMedia?): () -> Unit {
+        closeActivePlayer = close
+        return { if (closeActivePlayer === close) closeActivePlayer = null }
+    }
+
+    fun closePlayer(cardId: String?, ownerId: String?, returningToFeed: Boolean) {
+        val restore = returningToFeed && cardId != null && route == Route(cardId, ownerId)
+        val media = closeActivePlayer?.invoke(restore)
+        if (restore) {
+            if (media != null || offer != null) {
+                returned?.let(::releaseMedia)
+                returned = media ?: offer
+                if (media != null) offer?.let(::releaseMedia)
+                returned?.let { updateSurfaceViewport(it.player, null) }
+            }
+            offer = null
+            if (returned == null) route = null
+        } else {
+            media?.let(::releaseMedia)
+            clear()
+        }
+    }
+
+    fun discardOffer() {
+        val media = offer
+        offer = null
+        media?.let(::releaseMedia)
+    }
+
+    fun clear() {
+        discardOffer()
+        val media = returned
+        returned = null
+        route = null
+        media?.let(::releaseMedia)
+    }
+}
+
 private class PlaybackSlots {
+    var watchTime: WatchTimeBinding? = null
     var current: ActiveMediaSlot? = null
     var queued: ActiveMediaSlot? = null
     var currentDurationMs: Long = 0L
+    var currentQuality: String = ""
     var gestureHold: Boolean = false
+    var boundInBackground: Boolean = false
     val frameArmed = AtomicBoolean(false)
     val frameTargetRequestId = AtomicLong(-1L)
 }
 
+private data class BackgroundMediaSelection(
+    val video: PreparedVideo?,
+    val queued: PreparedVideo?,
+    val positionMs: Long,
+    val playWhenReady: Boolean,
+    val autoPlayNext: Boolean,
+    val preparing: Boolean,
+    val speed: Float,
+)
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private fun acquireMediaSlot(video: PreparedVideo): ActiveMediaSlot? {
+internal fun acquireMediaSlot(context: Context, video: PreparedVideo): ActiveMediaSlot? {
     val session = video.session
     var pinnedPath: String? = null
     if (session != null) {
         if (!session.retain()) return null
-    } else if (video.path.isNotBlank()) {
+    } else if (video.path.isNotBlank() && !video.path.startsWith("content://")) {
         Stream.pin(video.path)
         pinnedPath = video.path
     }
     return try {
-        ActiveMediaSlot(video, videoSourceHandleFor(video), pinnedPath)
+        val handle = videoSourceHandleFor(video, context)
+        ActiveMediaSlot(video, handle, pinnedPath, handle.mediaSource.mediaItem.mediaId)
     } catch (error: Throwable) {
         if (session != null) releaseSessionAsync(session)
         if (pinnedPath != null) Stream.unpin(pinnedPath)
@@ -172,7 +322,7 @@ private fun acquireMediaSlot(video: PreparedVideo): ActiveMediaSlot? {
     }
 }
 
-private fun releaseMediaSlot(slot: ActiveMediaSlot?) {
+internal fun releaseMediaSlot(slot: ActiveMediaSlot?) {
     if (slot == null) return
     runCatching { slot.handle.cancelActiveReads() }
     slot.video.session?.let { releaseSessionAsync(it) }
@@ -180,13 +330,18 @@ private fun releaseMediaSlot(slot: ActiveMediaSlot?) {
 }
 
 /** Snapshot of one player, shared by its listener and the progress loop. */
-private fun videoSnapshot(active: ExoPlayer, playWhenReady: Boolean, holdForGesture: (Boolean) -> Unit): VideoPlaybackUi {
+private fun videoSnapshot(
+    active: ExoPlayer,
+    playWhenReady: Boolean,
+    holdForGesture: (Boolean) -> Unit,
+    matchesRequest: (Long) -> Boolean,
+): VideoPlaybackUi {
     val duration = active.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
     val size = active.videoSize
     return VideoPlaybackUi(active, active.isPlaying, active.playbackState == Player.STATE_BUFFERING,
         active.playbackState == Player.STATE_ENDED, active.currentPosition.coerceAtLeast(0), duration,
         active.bufferedPosition.coerceAtLeast(0), playWhenReady, holdForGesture,
-        (size.width * size.pixelWidthHeightRatio).toInt().coerceAtLeast(0), size.height.coerceAtLeast(0))
+        (size.width * size.pixelWidthHeightRatio).toInt().coerceAtLeast(0), size.height.coerceAtLeast(0), matchesRequest)
 }
 
 /**
@@ -205,21 +360,30 @@ internal fun rememberVideoPlayback(
     queuedNextVideo: PreparedVideo? = null,
     autoPlayNext: Boolean = true,
     keepAliveInBackground: Boolean = false,
+    seeking: Boolean = false,
 ): VideoPlaybackUi {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val surfaceHosted = LocalImmersiveSurfaceHosted.current
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var ui by remember { mutableStateOf(VideoPlaybackUi(positionMs = initialPositionMs.coerceAtLeast(0))) }
     var savedRequestId by remember { mutableStateOf<Long?>(null) }
     var lastPosition by remember { mutableStateOf(initialPositionMs.coerceAtLeast(0)) }
+    var handledSleepPauseToken by remember(model) { mutableIntStateOf(model.state.value.sleepTimerPauseToken) }
     var wantedPlaying by rememberSaveable(video?.requestId) { mutableStateOf(initialPlayWhenReady) }
     val latestWantedPlaying = rememberUpdatedState(wantedPlaying)
     val updateWantedPlaying = rememberUpdatedState<(Boolean) -> Unit> { wantedPlaying = it }
     val latestSpeed = rememberUpdatedState(playbackSpeed)
     val latestEnabled = rememberUpdatedState(enabled)
     val latestKeepAlive = rememberUpdatedState(keepAliveInBackground)
+    val latestSeeking = rememberUpdatedState(seeking)
     val slots = remember { PlaybackSlots() }
+    SideEffect { slots.watchTime?.seeking = seeking }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val matchesRequest: (Long) -> Boolean = remember { { requestId ->
+        val slot = slots.current
+        slot != null && slot.video.requestId == requestId && player?.currentMediaItem?.mediaId == slot.sourceMediaId
+    } }
 
     val holdForGesture: (Boolean) -> Unit = remember { { hold ->
         val active = player
@@ -242,13 +406,15 @@ internal fun rememberVideoPlayback(
 
     fun updateSnapshot(active: ExoPlayer) {
         if (!isCurrent(active)) return
-        if (slots.current == null) {
-            ui = VideoPlaybackUi(player = active, playWhenReady = latestWantedPlaying.value, holdForGesture = holdForGesture)
+        val slot = slots.current
+        if (slot == null) {
+            ui = VideoPlaybackUi(player = active, playWhenReady = latestWantedPlaying.value,
+                holdForGesture = holdForGesture, matchesRequest = matchesRequest)
             return
         }
         val duration = active.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
         if (duration > 0) slots.currentDurationMs = duration
-        ui = videoSnapshot(active, active.playWhenReady || slots.gestureHold, holdForGesture)
+        ui = videoSnapshot(active, active.playWhenReady || slots.gestureHold, holdForGesture, matchesRequest)
     }
 
     fun armFirstFrame(active: ExoPlayer, requestId: Long) {
@@ -287,27 +453,30 @@ internal fun rememberVideoPlayback(
             slots.queued = null
             releaseMediaSlot(existing)
         }
-        val acquired = runCatching { acquireMediaSlot(desired) }.getOrNull() ?: return
+        val acquired = runCatching { acquireMediaSlot(context, desired) }.getOrNull() ?: return
         slots.queued = acquired
         active.addMediaSource(acquired.handle.mediaSource)
     }
 
     DisposableEffect(lifecycle, enabled) {
         var frameListener: VideoFrameMetadataListener? = null
-        val audioStabilizer = PlaybackAudioStabilizer()
+        var playerListener: Player.Listener? = null
 
-        fun releasePlayer() {
+        fun releasePlayer(returnToFeed: Boolean = false): ImmersivePlaybackMedia? {
+            slots.watchTime?.close()
+            slots.watchTime = null
             val active = player
             player = null // Invalidate callbacks before cancellation/release, including queued callbacks.
-            audioStabilizer.release()
             slots.frameArmed.set(false)
             slots.frameTargetRequestId.set(-1L)
             val oldCurrent = slots.current
             val oldQueued = slots.queued
             slots.current = null
             slots.queued = null
+            slots.boundInBackground = false
             if (active != null && oldCurrent != null) {
                 val playIntent = active.playWhenReady || slots.gestureHold
+                active.pause()
                 updateWantedPlaying.value(playIntent)
                 slots.gestureHold = false
                 val ended = active.playbackState == Player.STATE_ENDED
@@ -320,30 +489,52 @@ internal fun rememberVideoPlayback(
                 slots.gestureHold = false
             }
             slots.currentDurationMs = 0L
+            if (active != null) {
+                model.reportPlayerPlaying(false)
+                frameListener?.let { active.clearVideoFrameMetadataListener(it) }
+                playerListener?.let { active.removeListener(it) }
+                frameListener = null
+                playerListener = null
+                ui = ui.copy(player = null, isPlaying = false, isBuffering = false, positionMs = lastPosition)
+            }
+            if (returnToFeed && active != null && oldCurrent != null && active.playerError == null &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                active.currentMediaItem?.mediaId == oldCurrent.sourceMediaId &&
+                (active.playbackState == Player.STATE_READY || active.playbackState == Player.STATE_ENDED)) {
+                if (oldQueued != null && active.mediaItemCount > 1) active.removeMediaItem(1)
+                releaseMediaSlot(oldQueued)
+                active.setWakeMode(C.WAKE_MODE_NONE)
+                return ImmersivePlaybackMedia(active, oldCurrent, slots.currentQuality)
+            }
+            if (active != null) model.immersivePlayback.detachSurface(active)
             // Wake blocked readers before ExoPlayer waits for its playback thread.
             runCatching { oldCurrent?.handle?.cancelActiveReads() }
             runCatching { oldQueued?.handle?.cancelActiveReads() }
-            if (active != null) {
-                frameListener?.let { runCatching { active.clearVideoFrameMetadataListener(it) } }
-                frameListener = null
-                active.pause()
-                active.release()
-                ui = ui.copy(player = null, isPlaying = false, isBuffering = false, positionMs = lastPosition)
+            try {
+                active?.release()
+            } finally {
+                releaseMediaSlot(oldCurrent)
+                releaseMediaSlot(oldQueued)
             }
-            releaseMediaSlot(oldCurrent)
-            releaseMediaSlot(oldQueued)
+            return null
         }
 
         fun createPlayer() {
             if (!enabled || player != null) return
             var created: ExoPlayer? = null
             try {
-                val loadControl = DefaultLoadControl.Builder()
+                val quality = model.state.value.playbackQuality
+                val transferred = video?.let { model.immersivePlayback.takeForPlayer(it, quality) }
+                val active = transferred?.player ?: createVideoPlayer(context, DefaultLoadControl.Builder()
                     .setBufferDurationsMs(5_000, 20_000, 500, 1_000)
                     .setTargetBufferBytes(16 * 1024 * 1024)
-                    .setPrioritizeTimeOverSizeThresholds(true).build()
-                val active = createVideoPlayer(context, loadControl)
+                    .setPrioritizeTimeOverSizeThresholds(true).build())
                 created = active
+                if (transferred != null) {
+                    val slot = transferred.slot
+                    slots.current = ActiveMediaSlot(video, slot.handle, slot.pinnedPath, slot.sourceMediaId)
+                    slots.currentQuality = quality
+                }
                 active.setPreloadConfiguration(ExoPlayer.PreloadConfiguration(3_000_000L))
                 val listener = VideoFrameMetadataListener { _, _, _, _ ->
                     if (slots.frameArmed.compareAndSet(true, false)) {
@@ -359,13 +550,13 @@ internal fun rememberVideoPlayback(
                 }
                 frameListener = listener
                 active.setVideoFrameMetadataListener(listener)
-                active.addListener(object : Player.Listener {
+                val events = object : Player.Listener {
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                         if (!isCurrent(active)) return
                         val mediaId = mediaItem?.mediaId ?: return
                         val queued = slots.queued
                         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-                            queued != null && mediaId == queued.video.requestId.toString()) {
+                            queued != null && mediaId == queued.sourceMediaId) {
                             val oldSlot = slots.current
                             val oldDuration = slots.currentDurationMs
                             slots.current = queued
@@ -409,6 +600,7 @@ internal fun rememberVideoPlayback(
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (!isCurrent(active)) return
+                        model.reportPlayerPlaying(isPlaying)
                         val slot = slots.current ?: return
                         updateSnapshot(active)
                         if (slots.gestureHold) return
@@ -435,7 +627,7 @@ internal fun rememberVideoPlayback(
                         val queued = slots.queued
                         // Isolate background preload failures on item 1 so the playing episode never aborts early.
                         if (queued != null && active.currentMediaItemIndex == 0 &&
-                            active.currentMediaItem?.mediaId == current.video.requestId.toString() &&
+                            active.currentMediaItem?.mediaId == current.sourceMediaId &&
                             queued.handle.failed && !current.handle.failed) {
                             val resumeAt = active.currentPosition.coerceAtLeast(0)
                             val keepPlaying = active.playWhenReady
@@ -457,25 +649,45 @@ internal fun rememberVideoPlayback(
                         if (isCurrent(active)) updateSnapshot(active)
                     }
 
-                    override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                        if (isCurrent(active)) audioStabilizer.attach(audioSessionId)
-                    }
-
                     override fun onRenderedFirstFrame() {
                         if (!isCurrent(active)) return
                         val slot = slots.current ?: return
                         slots.frameArmed.set(false)
+                        model.immersivePlayback.surfaceFrameRendered(active)
                         model.onFirstFrame(slot.video.episodeId, slot.video.requestId)
                     }
-                })
-                audioStabilizer.attach(active.audioSessionId)
+                }
+                playerListener = events
+                active.addListener(events)
                 active.setPlaybackSpeed(latestSpeed.value)
                 player = active
+                slots.watchTime = WatchTimeBinding(model.watchTimeTracker, active, lifecycle, seeking = latestSeeking.value)
+                val detailId = model.state.value.detail?.id
+                if (surfaceHosted && detailId != null && model.immersivePlayback.isSurfaceRoute(detailId)) {
+                    model.immersivePlayback.attachSurface(active, detailId)
+                }
+                if (transferred != null) {
+                    val start = initialPositionMs.coerceAtLeast(0)
+                    if (abs(active.currentPosition - start) > 250L || active.playbackState == Player.STATE_ENDED) {
+                        active.seekTo(start)
+                    }
+                    savedRequestId = video.requestId
+                    lastPosition = active.currentPosition
+                    armFirstFrame(active, video.requestId)
+                    active.playWhenReady = latestWantedPlaying.value
+                }
                 updateSnapshot(active)
             } catch (_: Exception) {
+                slots.watchTime?.close()
+                slots.watchTime = null
                 player = null
                 frameListener = null
+                playerListener = null
+                runCatching { slots.current?.handle?.cancelActiveReads() }
+                created?.let(model.immersivePlayback::detachSurface)
                 created?.release()
+                releaseMediaSlot(slots.current)
+                slots.current = null
                 ui = ui.copy(player = null, isPlaying = false, isBuffering = false)
                 video?.let { model.onPlaybackError(it.episodeId, it.requestId, false) }
             }
@@ -489,24 +701,37 @@ internal fun rememberVideoPlayback(
                 }
                 Lifecycle.Event.ON_STOP -> {
                     val active = player
+                    val current = model.state.value
+                    val changingEpisode = current.playerOpen && current.resumePlayWhenReady &&
+                        (current.preparing || current.video?.let { it.requestId != slots.current?.video?.requestId } == true)
                     val keepPlaying = latestKeepAlive.value && active != null &&
-                        (active.playWhenReady || slots.gestureHold) &&
-                        active.playbackState != Player.STATE_ENDED
+                        ((active.playWhenReady || slots.gestureHold) && active.playbackState != Player.STATE_ENDED || changingEpisode)
                     if (!keepPlaying) releasePlayer()
                 }
                 else -> Unit
             }
         }
+        val unregisterClose = if (enabled) model.immersivePlayback.registerPlayerClose(::releasePlayer) else null
         lifecycle.addObserver(observer)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) createPlayer()
-        onDispose { lifecycle.removeObserver(observer); releasePlayer() }
+        onDispose {
+            unregisterClose?.invoke()
+            lifecycle.removeObserver(observer)
+            releasePlayer()
+        }
     }
 
-    // Bind the current and optional queued-next episodes onto the single persistent ExoPlayer.
-    LaunchedEffect(player, video?.requestId, queuedNextVideo?.requestId, autoPlayNext) {
-        val active = player ?: return@LaunchedEffect
-        if (!isCurrent(active)) return@LaunchedEffect
+    fun bindMedia(
+        active: ExoPlayer,
+        video: PreparedVideo?,
+        queuedNextVideo: PreparedVideo?,
+        positionMs: Long,
+        playWhenReady: Boolean,
+        autoPlayNext: Boolean,
+        speed: Float = latestSpeed.value,
+    ) {
         if (video == null) {
+            if (slots.current == null) return
             slots.frameArmed.set(false)
             slots.frameTargetRequestId.set(-1L)
             val oldCurrent = slots.current
@@ -521,7 +746,7 @@ internal fun rememberVideoPlayback(
             releaseMediaSlot(oldCurrent)
             releaseMediaSlot(oldQueued)
             updateSnapshot(active)
-            return@LaunchedEffect
+            return
         }
         val currentSlot = slots.current
         val queuedSlot = slots.queued
@@ -533,7 +758,7 @@ internal fun rememberVideoPlayback(
             queuedSlot?.video?.requestId == video.requestId -> {
                 // Manual swipe or picker chose the already-queued next episode: jump directly inside the playlist.
                 if (currentSlot != null) saveCurrentSlotPosition(active)
-                val startPosition = if (savedRequestId == video.requestId) lastPosition else initialPositionMs.coerceAtLeast(0)
+                val startPosition = if (savedRequestId == video.requestId) lastPosition else positionMs.coerceAtLeast(0)
                 savedRequestId = video.requestId
                 lastPosition = startPosition
                 slots.current = queuedSlot
@@ -547,8 +772,8 @@ internal fun rememberVideoPlayback(
                 } else {
                     active.seekTo(0, startPosition)
                 }
-                active.setPlaybackSpeed(latestSpeed.value)
-                active.playWhenReady = latestWantedPlaying.value
+                active.setPlaybackSpeed(speed)
+                active.playWhenReady = playWhenReady
                 armFirstFrame(active, video.requestId)
                 releaseMediaSlot(currentSlot)
                 syncQueuedSlot(active, queuedNextVideo, autoPlayNext)
@@ -557,29 +782,100 @@ internal fun rememberVideoPlayback(
             else -> {
                 if (currentSlot != null) saveCurrentSlotPosition(active)
                 val newSlot = try {
-                    acquireMediaSlot(video) ?: return@LaunchedEffect
+                    acquireMediaSlot(context, video) ?: return
                 } catch (_: Exception) {
                     model.onPlaybackError(video.episodeId, video.requestId, false)
-                    return@LaunchedEffect
+                    return
                 }
-                val startPosition = if (savedRequestId == video.requestId) lastPosition else initialPositionMs.coerceAtLeast(0)
+                val startPosition = if (savedRequestId == video.requestId) lastPosition else positionMs.coerceAtLeast(0)
                 savedRequestId = video.requestId
                 lastPosition = startPosition
                 slots.current = newSlot
+                slots.currentQuality = model.state.value.playbackQuality
                 slots.queued = null
                 slots.currentDurationMs = 0L
                 slots.gestureHold = false
                 slots.frameArmed.set(false)
                 active.setMediaSource(newSlot.handle.mediaSource, startPosition)
-                active.setPlaybackSpeed(latestSpeed.value)
+                active.setPlaybackSpeed(speed)
                 active.prepare()
-                active.playWhenReady = latestWantedPlaying.value
+                active.playWhenReady = playWhenReady
                 armFirstFrame(active, video.requestId)
                 releaseMediaSlot(currentSlot)
                 releaseMediaSlot(queuedSlot)
                 syncQueuedSlot(active, queuedNextVideo, autoPlayNext)
                 updateSnapshot(active)
             }
+        }
+    }
+
+    LaunchedEffect(player, video?.requestId, queuedNextVideo?.requestId, autoPlayNext, lifecycle) {
+        val active = player ?: return@LaunchedEffect
+        if (!isCurrent(active) || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@LaunchedEffect
+        if (slots.boundInBackground) {
+            // After ON_START, wait for the visible pager to catch up with the source already playing.
+            val current = model.state.value
+            if (video?.requestId != current.video?.requestId ||
+                queuedNextVideo?.requestId != current.queuedNextVideo?.requestId ||
+                autoPlayNext != (current.autoPlayNext && !current.sleepTimer.blocksAutoAdvance)) return@LaunchedEffect
+            slots.boundInBackground = false
+        }
+        bindMedia(active, video, queuedNextVideo, initialPositionMs, latestWantedPlaying.value, autoPlayNext)
+    }
+
+    LaunchedEffect(player, model) {
+        val active = player ?: return@LaunchedEffect
+        model.state.map { it.sleepTimerPauseToken }.distinctUntilChanged().collect { token ->
+            if (token != handledSleepPauseToken && isCurrent(active)) {
+                handledSleepPauseToken = token
+                slots.gestureHold = false
+                active.pause()
+            }
+        }
+    }
+
+    LaunchedEffect(player, lifecycle, model, keepAliveInBackground) {
+        val active = player ?: return@LaunchedEffect
+        if (!keepAliveInBackground) return@LaunchedEffect
+        var handoffLock: PowerManager.WakeLock? = null
+
+        fun releaseHandoffLock() {
+            handoffLock?.let { if (it.isHeld) it.release() }
+            handoffLock = null
+        }
+
+        try {
+            // The stopped window no longer collects UI state. Feed the same player directly from the model.
+            combine(lifecycle.currentStateFlow, model.state) { lifecycleState, state ->
+                if (lifecycleState == Lifecycle.State.CREATED && state.playerOpen && state.backgroundPlayback) {
+                    BackgroundMediaSelection(state.video, state.queuedNextVideo, state.resumePositionMs,
+                        state.resumePlayWhenReady, state.autoPlayNext && !state.sleepTimer.blocksAutoAdvance,
+                        state.preparing, state.effectivePlaybackSpeed)
+                } else null
+            }.distinctUntilChanged().collect { selection ->
+                if (!isCurrent(active) || lifecycle.currentState != Lifecycle.State.CREATED || selection == null) {
+                    releaseHandoffLock()
+                    return@collect
+                }
+                if (selection.preparing && selection.playWhenReady && handoffLock == null) {
+                    // ExoPlayer's wake lock is released between the old item ending and the new source buffering.
+                    handoffLock = context.getSystemService(PowerManager::class.java)
+                        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hongguo:episode-handoff")
+                        ?.apply {
+                            setReferenceCounted(false)
+                            acquire(60_000L)
+                        }
+                }
+                slots.boundInBackground = true
+                bindMedia(active, selection.video, selection.queued, selection.positionMs, selection.playWhenReady,
+                    selection.autoPlayNext, selection.speed)
+                if (selection.video != null && active.playbackParameters.speed != selection.speed) {
+                    active.setPlaybackSpeed(selection.speed)
+                }
+                if (!selection.preparing || !selection.playWhenReady) releaseHandoffLock()
+            }
+        } finally {
+            releaseHandoffLock()
         }
     }
 
@@ -597,16 +893,18 @@ internal fun rememberVideoPlayback(
         var lastSavedAt = 0L
         while (enabled && player === active &&
             (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || keepAliveInBackground)) {
-            val currentVideo = slots.current?.video
-            if (currentVideo != null) {
-                val snapshot = videoSnapshot(active, active.playWhenReady || slots.gestureHold, holdForGesture)
+            val slot = slots.current
+            if (slot != null) {
+                val currentVideo = slot.video
+                val snapshot = videoSnapshot(active, active.playWhenReady || slots.gestureHold, holdForGesture, matchesRequest)
                 if (snapshot.durationMs > 0) slots.currentDurationMs = snapshot.durationMs
                 ui = snapshot
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (snapshot.isPlaying) model.onPlaybackBuffered(currentVideo.episodeId, currentVideo.requestId,
                     snapshot.bufferedPositionMs - snapshot.positionMs, snapshot.durationMs - snapshot.positionMs)
-                if (now - lastSavedAt >= 2_000 && !snapshot.ended) {
-                    model.savePosition(currentVideo.episodeId, snapshot.positionMs, currentVideo.requestId, snapshot.durationMs)
+                if (snapshot.isPlaying && now - lastSavedAt >= 2_000 && !snapshot.ended) {
+                    model.savePosition(currentVideo.episodeId, snapshot.positionMs, currentVideo.requestId, snapshot.durationMs,
+                        periodic = true)
                     lastSavedAt = now
                 }
             }
@@ -616,9 +914,46 @@ internal fun rememberVideoPlayback(
     return ui
 }
 
+internal val LocalImmersiveSurfaceHosted = staticCompositionLocalOf { false }
+
+/** Mounts one PlayerView below both scenes so changing their chrome never rebinds its video Surface. */
+@Composable
+internal fun ImmersiveVideoHost(handoff: ImmersivePlaybackHandoff, content: @Composable () -> Unit) {
+    val player = handoff.surfacePlayer
+    var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val density = LocalDensity.current
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+        }
+        player?.addListener(listener)
+        onDispose { player?.removeListener(listener) }
+    }
+    Box(Modifier.fillMaxSize().clipToBounds().onGloballyPositioned {
+        origin = it.positionInRoot()
+        handoff.hostBoundsInWindow = Rect(it.positionInWindow(), it.size.toSize())
+    },
+        contentAlignment = Alignment.TopStart) {
+        val viewport = handoff.surfaceViewport
+        val placement = if (viewport == null) Modifier.fillMaxSize() else with(density) {
+            Modifier.offset {
+                IntOffset((viewport.left - origin.x).roundToInt(), (viewport.top - origin.y).roundToInt())
+            }.requiredSize(viewport.width.toDp(), viewport.height.toDp())
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black))
+        if (player != null) {
+            VideoSurface(VideoPlaybackUi(player = player, isPlaying = playing), placement, keepContentOnReset = true,
+                handoff = handoff)
+        }
+        CompositionLocalProvider(LocalImmersiveSurfaceHosted provides true, content = content)
+    }
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifier, keepContentOnReset: Boolean = false) {
+internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifier, keepContentOnReset: Boolean = false,
+                          handoff: ImmersivePlaybackHandoff? = null) {
     AndroidView(factory = { context ->
         PlayerView(context).apply {
             useController = false
@@ -629,7 +964,12 @@ internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifi
         }
     }, update = { view ->
         view.setKeepContentOnPlayerReset(keepContentOnReset)
-        view.player = playback.player
+        if (view.player !== playback.player) view.player = playback.player
+        handoff?.bindSurfaceView(view)
         view.keepScreenOn = playback.isPlaying
-    }, onRelease = { it.player = null; it.keepScreenOn = false }, modifier = modifier.testTag("player_view"))
+    }, onRelease = {
+        handoff?.unbindSurfaceView(it)
+        it.player = null
+        it.keepScreenOn = false
+    }, modifier = modifier.testTag("player_view"))
 }

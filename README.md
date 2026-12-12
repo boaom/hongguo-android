@@ -16,15 +16,15 @@
 
 ## 下载与安装
 
-当前发布版本为 **v0.9.1**（versionCode 55），支持 Android **8.0 / API 26** 及以上（手机、平板与 Android TV / 电视盒子通用单包）。
+当前发布版本为 **v0.9.2**（versionCode 56），支持 Android **8.0 / API 26** 及以上（手机、平板与 Android TV / 电视盒子通用单包）。
 
 | 下载方式 | 链接 |
 | --- | --- |
-| GitHub 直连 | [下载 v0.9.1 APK](https://github.com/OOIUa/hongguo-android/releases/download/v0.9.1/hongguo-android-0.9.1.apk) |
-| 加速线路 1 | [通过 gh-proxy.com 下载](https://gh-proxy.com/https://github.com/OOIUa/hongguo-android/releases/download/v0.9.1/hongguo-android-0.9.1.apk) |
-| 加速线路 2 | [通过 ghfast.top 下载](https://ghfast.top/https://github.com/OOIUa/hongguo-android/releases/download/v0.9.1/hongguo-android-0.9.1.apk) |
-| 加速线路 3 | [通过 gh.monlor.com 下载](https://gh.monlor.com/https://github.com/OOIUa/hongguo-android/releases/download/v0.9.1/hongguo-android-0.9.1.apk) |
-| 发布说明与源码 | [全部版本](https://github.com/OOIUa/hongguo-android/releases) · [v0.9.1 完整源码](https://github.com/OOIUa/hongguo-android/releases/download/v0.9.1/hongguo-android-0.9.1-source.zip) · [SHA-256 校验文件](https://github.com/OOIUa/hongguo-android/releases/download/v0.9.1/SHA256SUMS-0.9.1.txt) |
+| GitHub 直连 | [下载 v0.9.2 APK](https://github.com/OOIUa/hongguo-android/releases/download/v0.9.2/hongguo-android-0.9.2.apk) |
+| 加速线路 1 | [通过 gh-proxy.com 下载](https://gh-proxy.com/https://github.com/OOIUa/hongguo-android/releases/download/v0.9.2/hongguo-android-0.9.2.apk) |
+| 加速线路 2 | [通过 ghfast.top 下载](https://ghfast.top/https://github.com/OOIUa/hongguo-android/releases/download/v0.9.2/hongguo-android-0.9.2.apk) |
+| 加速线路 3 | [通过 gh.monlor.com 下载](https://gh.monlor.com/https://github.com/OOIUa/hongguo-android/releases/download/v0.9.2/hongguo-android-0.9.2.apk) |
+| 发布说明与源码 | [全部版本](https://github.com/OOIUa/hongguo-android/releases) · [v0.9.2 完整源码](https://github.com/OOIUa/hongguo-android/releases/download/v0.9.2/hongguo-android-0.9.2-source.zip) · [SHA-256 校验文件](https://github.com/OOIUa/hongguo-android/releases/download/v0.9.2/SHA256SUMS-0.9.2.txt) |
 
 下载后打开 APK，按 Android 系统提示完成安装。GitHub 连接不畅时可尝试加速线路，公共代理的可用性取决于网络与服务状态。
 
@@ -79,15 +79,17 @@ iOS 客户端独立托管在 [OOIUa/hongguo-ios](https://github.com/OOIUa/honggu
 | 演员榜 | 在「榜单 → 演员榜」切换剧星榜和星光榜，分别查看演员人气和星光值。点演员可搜索其作品 |
 | 竖屏播放 | 上划下一集、下划上一集，也可打开选集面板跳转；可在播放设置中开启「竖屏默认隐藏状态栏」 |
 | 横屏全屏 | 轻点画面，顶栏显示剧名、集数、时间和电量，点击剧名从左侧展开详情；收藏、小窗、选集在顶栏右侧，选集从右侧半屏滑出；底部为时间、进度条与播放按钮，进度条上方不放其他内容，避免误触 |
-| 播放控制 | 轻点显示或隐藏控件，双击任意位置暂停 / 继续；竖屏左右滑动预览目标时间，松手跳转，横屏可在手势设置中开启或关闭此操作；也可拖动进度条，支持缓冲进度显示和播放失败重试 |
+| 播放控制 | 轻点显示或隐藏控件，双击任意位置暂停 / 继续；竖屏长按后左右滑动预览目标时间，松手跳转，横屏可在手势设置中开启或关闭直接横滑调进度；拖动底部进度条时画面实时更新，松手后保持原来的播放或暂停状态，支持缓冲进度显示和播放失败重试 |
+| 选集与切集 | 超过 30 集的剧在横竖屏选集面板中每 30 集分段，可点击区间快速定位。手动切集时保留上一帧，等待新画面时只显示加载图标 |
 | 横屏手势 | 默认在画面任一侧上滑切下一集、下滑切上一集。在「我的 → 软件设置 → 播放设置 → 横屏手势设置」中，可分别自定义两侧手势或关闭横滑调进度 |
 | 亮度与音量 | 横屏播放时，点击左侧亮度或右侧音量按钮，拖动滑条调节 |
 | 弹幕 | 支持官方表情与文字混排 |
-| 长按临时加速 | 播放中长按画面临时切换到 2 倍速，同时隐藏界面文字和按钮；长按生效后移动手指不会调节进度，松手、取消或离开页面后恢复原速度和界面 |
+| 长按临时加速 | 播放中长按画面临时切换到 2 倍速，同时隐藏界面文字和按钮；竖屏长按后横滑会结束临时加速并预览进度。长按后下滑可锁定倍速，再次长按下滑解除。暂停和同剧切集保留锁定，退出播放后恢复原速度 |
 | 清屏播放 | 播放中双指外拉只显示视频画面；轻点屏幕、双指内捏或返回键恢复 |
 | 六档倍速 | 0.5×、0.75×、1×、1.25×、1.5×、2×，点「倍速」在按钮上方竖向展开，自动记住选择 |
 | 连播与预加载 | 可分别开关自动连播、下一集预加载，末集不循环 |
 | 片单与续播 | 片单合并展示本机与当前账号的收藏，同一部剧只显示一次。观看历史记录集数和集内位置 |
+| 观看统计 | 在「我的」查看今日、本周、近 730 天的观看时长及连续观看天数。可在近 16 周热力图上按天查看。首页试看、全屏播放和电视模式均按实际观看时间计入，数据保存在本机，可在存储设置中单独清空 |
 | 个人红果账号 | 官网网页登录、扫码与手机号验证码入口；官网和手机云账号验证分开，失败可复制脱敏诊断 |
 | 账户片单 | 手机云账号通过验证后可读取收藏、最近 50 部历史及预约，待上线的预约显示预计上线日期 |
 | 可选进度上报 | 仅已确认的手机云账号可用，默认关闭；实际跨设备结果需本人验收 |
@@ -105,7 +107,7 @@ iOS 客户端独立托管在 [OOIUa/hongguo-ios](https://github.com/OOIUa/honggu
 
 1. 安装后从「首页」或「发现」选剧，也可点击搜索栏输入剧名。
 2. 进入详情，选择集数开始播放；首页「继续观看」或「我的 → 观看历史」可继续上次的集数与位置。
-3. 轻点画面显示或隐藏控件，双击暂停或继续。竖屏上下滑动切集，左右滑动快退或快进，松手跳转。横屏可在手势设置中开启或关闭横滑调进度。横竖屏都可以拖动进度条。点击底部剧名打开详情，返回后接着播放（横屏点顶部剧名从左侧展开详情）。点击右下角「倍速」选择播放速度。播放中长按画面可临时加速，移动手指仍保持该速度，松手恢复。
+3. 轻点画面显示或隐藏控件，双击暂停或继续。竖屏上下滑动切集，长按画面后左右滑动快退或快进，松手跳转。横屏可在手势设置中开启或关闭横滑调进度。横竖屏都可以直接拖动底部进度条，边拖边看画面。点击底部剧名打开详情，返回后接着播放（横屏点顶部剧名从左侧展开详情）。点击右下角「倍速」选择播放速度。播放中长按画面可临时加速，松手恢复。长按后下滑可锁定或解除倍速，手动选择倍速也会解除锁定。
 4. 在详情页或播放器点星标即可收藏。未登录时收藏到本机，登录后新增收藏写入账号。片单合并展示两处收藏，取消收藏会同时移除本机和当前账号中对应的记录。详情页「相关作品」里的待上线作品显示预计上线日期，可直接预约。
 5. 到「我的 → 软件设置 → 播放设置」调整自动连播、下一集预加载和「返回桌面时自动进入画中画」。自动画中画默认关闭，播放时也可以手动点「小窗播放」。
 6. 到「我的 → 账号与隐私」登录个人账号；只有一部手机时选择「在本机打开官网登录」，待页面加载后点「打开官网登录窗口」，自行完成官方验证后点上方「完成登录」。也可在另一台设备的红果 App 中扫码确认。
@@ -122,7 +124,7 @@ iOS 客户端独立托管在 [OOIUa/hongguo-ios](https://github.com/OOIUa/honggu
 
 更新窗口可手动指定线路，选择保存在本机。自动模式依次尝试 GitHub 直连、`gh-proxy.com`、`ghfast.top` 和 `gh.monlor.com`。下载中断或取消后会保留已下载的部分，重试同一版本时，支持续传的线路会接着下载。安装包下载完成后仍会校验完整性和签名。
 
-发布源为本仓库的 [GitHub Releases](https://github.com/OOIUa/hongguo-android/releases)，更新清单为 [update.json](https://github.com/OOIUa/hongguo-android/releases/latest/download/update.json)。只有更高的 `versionCode` 才会提示更新。下载与安装均由用户操作确认。
+应用默认通过 `update.json` 检查正式版。手机版可在「我的 → 关于软件」开启「参与 Beta 版本更新」，同时检查预发行版。应用会提示 `versionCode` 更高且兼容当前系统的版本。关闭 Beta 更新后，已安装的 Beta 可在正式版的 `versionCode` 更高时覆盖升级。 [GitHub Releases](https://github.com/OOIUa/hongguo-android/releases) · [正式版更新清单](https://github.com/OOIUa/hongguo-android/releases/latest/download/update.json)
 
 ## 播放、缓存与本机数据
 

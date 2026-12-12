@@ -9,16 +9,21 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.clickable
@@ -58,20 +63,18 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -86,12 +89,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -111,6 +116,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -138,8 +144,16 @@ import com.hongguo.android.danmaku.DanmakuOverlay
 import com.hongguo.android.danmaku.DanmakuPrefs
 import androidx.media3.common.Player
 import android.widget.Toast
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @Composable
@@ -198,7 +212,7 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
         val original = activity.requestedOrientation
         onDispose { activity.requestedOrientation = original }
     }
-    key(detail.id) {
+    key(detail.id, state.offlinePlayback) {
         EpisodePager(
             state = state,
             model = model,
@@ -216,6 +230,52 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
 internal fun playerHidesSystemBars(orientation: Int): Boolean = orientation == Configuration.ORIENTATION_LANDSCAPE
 
 private data class PagerMovement(val scrolling: Boolean, val settled: Int, val synchronizing: Int?)
+
+private suspend fun PagerState.followLandscapeEpisodeDrag(
+    startPage: Int,
+    initialTranslation: Float,
+    updates: ReceiveChannel<LandscapeEpisodeDrag>,
+    canSelect: (Int) -> Boolean,
+): Int {
+    val pageSize = layoutInfo.pageSize.toFloat()
+    if (pageSize <= 0f) return 0
+    val minimum = if (startPage > 0) -pageSize else 0f
+    val maximum = if (startPage + 1 < pageCount) pageSize else 0f
+    var deferredDirection = 0
+    scroll(MutatePriority.UserInput) {
+        fun distance() = (currentPage - startPage + currentPageOffsetFraction) * pageSize
+        fun follow(translation: Float) {
+            scrollBy((-translation).coerceIn(minimum, maximum) - distance())
+        }
+
+        follow(initialTranslation)
+        var target = startPage
+        for (update in updates) {
+            when (update) {
+                is LandscapeEpisodeDrag.Move -> follow(update.translation)
+                is LandscapeEpisodeDrag.Release -> {
+                    follow(update.translation)
+                    val candidate = startPage + update.direction
+                    if (candidate in 0 until pageCount && canSelect(candidate)) target = candidate
+                    else deferredDirection = update.direction
+                    break
+                }
+                LandscapeEpisodeDrag.Cancel -> break
+                is LandscapeEpisodeDrag.Start -> Unit
+            }
+        }
+        val destination = (target - startPage) * pageSize
+        val releaseDistance = distance()
+        updateTargetPage(target)
+        if (releaseDistance != destination) {
+            animate(releaseDistance, destination, animationSpec = tween(EpisodeSlideMillis, easing = FastOutSlowInEasing)) { value, _ ->
+                scrollBy(value - distance())
+            }
+        }
+        if (currentPage != target || currentPageOffsetFraction != 0f) updateCurrentPage(target)
+    }
+    return deferredDirection
+}
 
 /** Scoped to one drama by EpisodePager's key. The player attaches after the slide settles. */
 @Composable
@@ -247,6 +307,7 @@ internal fun rememberEpisodeLoadingAllowed(
     return waitingForFrameTooLong
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail: DramaDetail, accountModel: AccountViewModel?,
@@ -256,17 +317,25 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     val selected = state.episodePosition.coerceIn(detail.episodes.indices)
     val pager = rememberPagerState(initialPage = selected, pageCount = { detail.episodes.size })
     val latestSelected = rememberUpdatedState(selected)
+    val landscapeDragScope = rememberCoroutineScope()
+    var landscapeDragJob by remember { mutableStateOf<Job?>(null) }
+    var landscapeDragUpdates by remember { mutableStateOf<Channel<LandscapeEpisodeDrag>?>(null) }
     var scrollSyncing by remember { mutableStateOf<Int?>(null) }
-    var animatingSync by remember { mutableStateOf<Int?>(null) }
     var showEpisodes by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showSpeed by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showQuality by rememberSaveable(detail.id) { mutableStateOf(false) }
-    // Full screen: the drama's details beside the title instead of leaving the player for its page.
-    var showInfo by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showDanmaku by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showComments by rememberSaveable(detail.id) { mutableStateOf(false) }
+    val dismissComments = { showComments = false }
     var showMore by rememberSaveable(detail.id) { mutableStateOf(false) }
+    var showDownloadPicker by rememberSaveable(detail.id) { mutableStateOf(false) }
     var moreSubview by rememberSaveable(detail.id) { mutableStateOf(PlayerMoreSubview.MAIN) }
+    val allDownloads by model.downloadManager.downloads.collectAsStateWithLifecycle()
+    val downloadedEpisodeIds = remember(detail.id, allDownloads) {
+        allDownloads.filter { it.series.id == detail.id && it.state == DownloadState.COMPLETED }
+            .mapTo(HashSet()) { it.episode.id }
+    }
+    val latestDownloadedEpisodeIds = rememberUpdatedState(downloadedEpisodeIds)
     var doubleSpeedHeld by remember(state.video?.requestId) { mutableStateOf(false) }
     var seeking by remember(state.video?.requestId) { mutableStateOf(false) }
     var seekFraction by remember(state.video?.requestId) { mutableStateOf<Float?>(null) }
@@ -277,7 +346,11 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     val brightnessController = rememberPlayerBrightnessController(active)
     val volumeController = rememberPlayerVolumeController()
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // Full screen: the drama's details beside the title instead of leaving the player for its page.
+    var showInfo by rememberSaveable(detail.id, landscape) { mutableStateOf(false) }
     var levelControl by remember(detail.id, landscape) { mutableStateOf<PlayerLevelControl?>(null) }
+    var holdingLevelControl by remember(detail.id, landscape) { mutableStateOf<PlayerLevelControl?>(null) }
+    var levelPressCount by remember(detail.id, landscape) { mutableIntStateOf(0) }
     var controlLevel by remember { mutableFloatStateOf(0f) }
     val gestureDensity = LocalDensity.current
     val maxVerticalGestureSpanPx = remember(gestureDensity) { with(gestureDensity) { 360.dp.toPx() } }
@@ -288,26 +361,21 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     var gestureHudToken by remember { mutableIntStateOf(0) }
     if (gestureHud != null) renderedGestureHud = gestureHud
 
-    // Model-driven manual changes (sheet selection and next button) slide like a swipe.
-    // Automatic sequential连播 and small-window (小窗) playback jump silently without sliding through
-    // an episode placeholder, keeping the shared video surface intact across episodes.
-    val pipActivity = LocalActivity.current as? ComponentActivity
+    // Only finger drags move the surface. A picker jump must not slide the last frame
+    // off screen or show intermediate pages while the new episode prepares.
     LaunchedEffect(selected, detail.id, state.episodeTransitionToken) {
-        if (pager.currentPage != selected || pager.settledPage != selected) {
-            val instant = pipActivity?.isInPictureInPictureMode == true || state.lastTransitionAutomatic
+        if (landscapeDragJob != null || pager.currentPage != selected || pager.settledPage != selected) {
             scrollSyncing = selected
-            if (!instant) animatingSync = selected
-            // animateScrollToPage itself jumps close first when the target is several pages away.
             try {
-                if (instant) pager.scrollToPage(selected)
-                else pager.animateScrollToPage(selected, animationSpec = tween(EpisodeSlideMillis, easing = FastOutSlowInEasing))
+                landscapeDragJob?.cancelAndJoin()
+                pager.scrollToPage(selected)
             } finally {
-                animatingSync = null
                 scrollSyncing = null
             }
         }
     }
-    LaunchedEffect(pager, detail.id) {
+    LaunchedEffect(pager, detail.id, landscape) {
+        if (landscape) return@LaunchedEffect
         var userScrollArmed = false
         snapshotFlow { PagerMovement(pager.isScrollInProgress, pager.settledPage, scrollSyncing) }.collect { movement ->
             if (movement.scrolling && movement.synchronizing == null) userScrollArmed = true
@@ -322,36 +390,67 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     // The current episode stays attached while the user drags, so its picture slides away with the page instead of
     // vanishing at drag start. Automatic sequential transitions stay attached continuously without waiting on a slide.
     val selectedEpisodeId = detail.episodes[selected].id
-    val selectedPageSettled = animatingSync == null && (state.lastTransitionAutomatic || pager.settledPage == selected)
+    val surfaceHosted = LocalImmersiveSurfaceHosted.current
+    val surfaceHandoff = model.immersivePlayback
+    val sharedSurface = remember(surfaceHosted, surfaceHandoff, detail.id) {
+        surfaceHosted && surfaceHandoff.isSurfaceRoute(detail.id)
+    }
+    val selectedPageSettled = state.lastTransitionAutomatic || pager.settledPage == selected
     val activeVideo = state.video?.takeIf { selectedPageSettled && it.episodeId == selectedEpisodeId }
     // A temporary drag disables the owner without discarding this request's pause/resume intent.
-    val playerPanelOpen = showEpisodes || showSpeed || showQuality || showInfo || showDanmaku || showComments || showMore
+    val playerPanelOpen = showEpisodes || showSpeed || showQuality || (landscape && showInfo) || showDanmaku || showComments || showMore || showDownloadPicker
     val sheetOpen = playerPanelOpen || levelControl != null
-    val temporaryDoubleSpeed = doubleSpeedHeld && activeVideo != null && !sheetOpen
-    val holdSpeed = maxOf(2f, state.playbackSpeed)
+    val holdActive = doubleSpeedHeld && activeVideo != null && !sheetOpen
+    // 长按下滑锁定会话倍速，再次下滑解除。
+    val speedLocked = state.sessionPlaybackSpeed != null
+    val holdSpeed = state.holdPlaybackSpeed
+    var lockHint by remember(detail.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(lockHint) {
+        if (lockHint != null) {
+            delay(1_600L)
+            lockHint = null
+        }
+    }
     val playback = rememberVideoPlayback(
         video = activeVideo,
         initialPositionMs = state.resumePositionMs,
         initialPlayWhenReady = state.resumePlayWhenReady,
         model = model,
         enabled = active,
-        playbackSpeed = if (temporaryDoubleSpeed) holdSpeed else state.playbackSpeed,
+        playbackSpeed = if (holdActive) holdSpeed else state.effectivePlaybackSpeed,
         queuedNextVideo = if (activeVideo != null) state.queuedNextVideo else null,
         autoPlayNext = state.autoPlayNext && !state.sleepTimer.blocksAutoAdvance,
         keepAliveInBackground = state.backgroundPlayback,
+        seeking = seeking,
     )
+    val toggleSpeedLock: () -> Boolean = {
+        if (active && doubleSpeedHeld && !sheetOpen && activeVideo != null &&
+            playback.player?.isPlaying == true && model.state.value.video?.requestId == activeVideo.requestId
+        ) {
+            model.togglePlaybackSpeedLock(activeVideo.requestId)
+            doubleSpeedHeld = false
+            lockHint = if (speedLocked) "已取消倍速锁定" else "已锁定 ${playbackSpeedLabel(holdSpeed)}"
+            true
+        } else false
+    }
     val loadingAllowed = rememberEpisodeLoadingAllowed(
         episodeId = selectedEpisodeId,
         firstFrameRendered = state.firstFrameRendered && state.video?.episodeId == selectedEpisodeId,
         playbackFailed = state.playbackError != null,
         pageSettled = selectedPageSettled && !pager.isScrollInProgress,
     )
+    var keepCleanOnPause by remember(activeVideo?.requestId, landscape) { mutableStateOf(false) }
     val togglePlayback = {
         playback.player?.let {
             if (it.playbackState == Player.STATE_ENDED) { it.seekTo(0); it.play() }
             else if (it.playWhenReady) it.pause() else it.play()
         }
         Unit
+    }
+    val togglePlaybackFromVideo = {
+        keepCleanOnPause = landscape && cleanScreen &&
+            playback.player?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } == true
+        togglePlayback()
     }
     // As in the official app: drag sideways across the picture to move the progress, the time shows in the middle,
     // and the jump happens on release. It shares the seek bar's state, so the bar follows and the pager stays still.
@@ -397,68 +496,18 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         onTogglePlay = togglePlayback)
     // The small window shows only the picture.
     val inPip = pip.active
-    LaunchedEffect(playback.isPlaying) {
-        model.reportPlayerPlaying(playback.isPlaying)
-    }
-    LaunchedEffect(state.sleepTimerPauseToken) {
-        if (state.sleepTimerPauseToken > 0) {
-            playback.player?.pause()
-            BackgroundPlaybackService.stop(context)
-        }
-    }
-    val latestTogglePlayback by rememberUpdatedState(togglePlayback)
-    val latestModel by rememberUpdatedState(model)
-    val latestPlayer by rememberUpdatedState(playback.player)
-    DisposableEffect(active, context) {
-        if (!active) return@DisposableEffect onDispose {}
-        BackgroundPlaybackBridge.attach(object : BackgroundPlaybackBridge.Listener {
-            override fun onTogglePlay() = latestTogglePlayback()
-            override fun onNextEpisode() = latestModel.nextEpisode()
-            override fun onPreviousEpisode() = latestModel.previousEpisode()
-            override fun onStopBackground() {
-                latestPlayer?.pause()
-                BackgroundPlaybackService.stop(context)
-            }
-        })
-        onDispose {
-            BackgroundPlaybackBridge.attach(null)
-            BackgroundPlaybackService.stop(context)
-        }
-    }
-    LaunchedEffect(
-        active,
-        state.backgroundPlayback,
-        activeVideo?.requestId,
-        playback.isPlaying,
-        playback.playWhenReady,
-        selected,
-        state.sleepTimer.badgeText,
-    ) {
-        val shouldKeepService = active && state.backgroundPlayback && activeVideo != null &&
-            (playback.isPlaying || playback.playWhenReady)
-        if (shouldKeepService) {
-            val ep = detail.episodes.getOrNull(selected)
-            val sleepLabel = state.sleepTimer.badgeText?.let { " · 定时 $it" }.orEmpty()
-            val subtitle = "第 ${ep?.index ?: (selected + 1)} 集 / 共 ${detail.episodes.size} 集$sleepLabel"
-            BackgroundPlaybackService.sync(
-                context = context,
-                title = detail.title,
-                subtitle = subtitle,
-                playing = playback.isPlaying || playback.playWhenReady,
-                hasPrev = selected > 0,
-                hasNext = selected + 1 < detail.episodes.size,
-            )
-        } else {
-            BackgroundPlaybackService.stop(context)
-        }
-    }
+    SyncEpisodeBackgroundPlayback(model, active, playback, pager.isScrollInProgress && scrollSyncing == null, togglePlayback)
     val controlsTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
         FullScreenControlsMillis, containsIcons = true, containsText = true, containsControls = true,
     ) ?: FullScreenControlsMillis
-    val chromeHidden = cleanScreen || temporaryDoubleSpeed || inPip || touchLocked || showComments
+    val chromeHidden = cleanScreen || holdActive || inPip || touchLocked || showComments
     val levelControlsVisible = landscape && active && !chromeHidden && !playerPanelOpen && !seeking && !verticalGestureActive
     LaunchedEffect(levelControlsVisible) {
-        if (!levelControlsVisible) levelControl = null
+        if (!levelControlsVisible) {
+            levelControl = null
+            holdingLevelControl = null
+            levelPressCount = 0
+        }
     }
     BackHandler(enabled = cleanScreen || (!landscape && portraitImmersive && !state.portraitHideStatusBar)) {
         if (cleanScreen) {
@@ -480,7 +529,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         }
     }
     BackHandler(enabled = landscape && !touchLocked, onBack = onPlayerBack)
-    BackHandler(enabled = active && showComments && !inPip) { showComments = false }
+    BackHandler(enabled = active && showComments && !inPip, onBack = dismissComments)
     BackHandler(enabled = active && levelControl != null) { levelControl = null }
     LaunchedEffect(landscape) { cleanScreen = false }
     LaunchedEffect(landscape, touchLocked, sheetOpen, inPip) {
@@ -496,8 +545,9 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         }
     }
     // In full screen the controls step aside after a few seconds of playback.
-    LaunchedEffect(landscape, cleanScreen, playback.isPlaying, seeking, verticalGestureActive, sheetOpen, touchLocked, controlsTimeout) {
-        if (landscape && !touchLocked && !cleanScreen && playback.isPlaying && !seeking && !verticalGestureActive && !sheetOpen) {
+    val levelButtonPressing = levelPressCount > 0
+    LaunchedEffect(landscape, cleanScreen, playback.isPlaying, seeking, verticalGestureActive, sheetOpen, levelButtonPressing, touchLocked, controlsTimeout) {
+        if (landscape && !touchLocked && !cleanScreen && playback.isPlaying && !seeking && !verticalGestureActive && !sheetOpen && !levelButtonPressing) {
             delay(controlsTimeout)
             cleanScreen = true
         }
@@ -506,8 +556,10 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     // ending with nothing playing next. Pinching while already paused stays clean, since this only runs on a change.
     val endedForGood = playback.ended && !(state.autoPlayNext && selected + 1 < detail.episodes.size)
     LaunchedEffect(playback.playWhenReady, endedForGood, state.playbackError) {
-        if (!playback.playWhenReady || endedForGood || state.playbackError != null) cleanScreen = false
+        if ((!playback.playWhenReady && !keepCleanOnPause) || endedForGood || state.playbackError != null) cleanScreen = false
+        keepCleanOnPause = false
     }
+    // 暂停与切集保留锁定，退出播放器时由 ViewModel 清理。
     LaunchedEffect(activeVideo?.requestId, playback.playWhenReady, playback.ended, sheetOpen) {
         if (activeVideo == null || !playback.playWhenReady || playback.ended || sheetOpen) doubleSpeedHeld = false
     }
@@ -515,6 +567,37 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     // the same episode resumes it, a swipe to another episode leaves the release to the settled page change.
     // The hold starts on the drag's first event (not a frame later) and never changes the user's pause intent.
     val hold = rememberUpdatedState(playback.holdForGesture)
+    val landscapeEpisodeDrag: (LandscapeEpisodeDrag) -> Boolean = drag@{ event ->
+        if (event !is LandscapeEpisodeDrag.Start) {
+            return@drag landscapeDragUpdates?.trySend(event)?.isSuccess == true
+        }
+        if (!active || !landscape || touchLocked || sheetOpen || inPip || seeking || doubleSpeedHeld ||
+            scrollSyncing != null || pager.isScrollInProgress || landscapeDragUpdates != null || pager.currentPage != selected
+        ) return@drag false
+
+        val updates = Channel<LandscapeEpisodeDrag>(Channel.CONFLATED)
+        landscapeDragUpdates = updates
+        hold.value(true)
+        landscapeDragJob = landscapeDragScope.launch {
+            try {
+                val deferredDirection = pager.followLandscapeEpisodeDrag(selected, event.translation, updates) { page ->
+                    !state.offlinePlayback || detail.episodes[page].id in latestDownloadedEpisodeIds.value
+                }
+                if (pager.settledPage != selected) model.playEpisode(pager.settledPage)
+                else if (state.offlinePlayback) {
+                    // Keep offline skipping and end-of-list notices when the adjacent episode is unavailable.
+                    if (deferredDirection > 0) model.nextEpisode()
+                    else if (deferredDirection < 0) model.previousEpisode()
+                }
+            } finally {
+                updates.close()
+                landscapeDragUpdates = null
+                landscapeDragJob = null
+                if (pager.settledPage == latestSelected.value) hold.value(false)
+            }
+        }
+        true
+    }
     LaunchedEffect(pager) {
         pager.interactionSource.interactions.collect { if (it is DragInteraction.Start) hold.value(true) }
     }
@@ -524,29 +607,40 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         if (dragging) hold.value(true)
         else if (pager.settledPage == latestSelected.value) hold.value(false)
     }
-    // Fade the picture in from black on first open or manual jumps. Automatic sequential连播 keeps the
-    // persistent surface uncovered so gapless playback (or the held last frame on fallback) never flashes black.
-    var hasRenderedInDrama by remember(detail.id) { mutableStateOf(false) }
-    if (state.firstFrameRendered) hasRenderedInDrama = true
-    val showBlackCover = !state.firstFrameRendered && !(state.lastTransitionAutomatic && hasRenderedInDrama)
+    // The shared preview may already have painted a frame before we receive the first request.
+    val adoptedPicture = remember(detail.id) { sharedSurface && surfaceHandoff.surfaceHasFrame }
+    var openingRequestId by remember(detail.id) { mutableStateOf(state.video?.requestId) }
+    if (openingRequestId == null && state.video != null) openingRequestId = state.video.requestId
+    val showingAdoptedPicture = adoptedPicture && openingRequestId == state.video?.requestId
+    var previousEpisodeId by remember { mutableStateOf(selectedEpisodeId) }
+    val changedEpisode = remember(selectedEpisodeId, state.episodeTransitionToken) { previousEpisodeId != selectedEpisodeId }
+    var hasPicture by remember { mutableStateOf(adoptedPicture) }
+    val frameReady = state.firstFrameRendered && state.video?.episodeId == selectedEpisodeId
+    val failed = state.playbackError != null
+    SideEffect {
+        previousEpisodeId = selectedEpisodeId
+        if (failed) hasPicture = false else if (frameReady) hasPicture = true
+    }
+    val waitingForEpisode = changedEpisode && !frameReady && !failed
+    val switching = dragging || waitingForEpisode
+    val keepPicture = showingAdoptedPicture || (hasPicture && (changedEpisode || state.lastTransitionAutomatic))
+    val showBlackCover = failed || (!frameReady && !keepPicture)
     val pictureCover = animateFloatAsState(
         targetValue = if (showBlackCover) 1f else 0f,
         animationSpec = tween(if (showBlackCover || state.lastTransitionAutomatic) 0 else 240),
         label = "first_frame_fade",
     )
-    // During an instant automatic advance, keep the currently visible page transparent for the single frame
-    // before LaunchedEffect syncs pager.scrollToPage(selected), preventing even a 1-frame placeholder flash.
-    val videoPage = if (state.lastTransitionAutomatic && !pager.isScrollInProgress && pager.currentPage != selected) {
-        pager.currentPage
-    } else {
-        selected
-    }
+    // Pin the picture to the visible page for the frame before scrollToPage catches up.
+    val videoPage = if (dragging) selected else pager.currentPage
     val view = LocalView.current
     // A sheet owns another window and can reveal system bars or change their icons without resuming the Activity.
-    val hideStatusBarOnly = !landscape && portraitImmersive
-    LaunchedEffect(sheetOpen, activity, view, landscape, hideStatusBarOnly, active) {
-        if (active && !sheetOpen) activity?.window?.let {
-            applyPlayerSystemBars(WindowCompat.getInsetsController(it, view), landscape, hideStatusBarOnly)
+    // Orientation and portrait immersive changes are applied by EpisodePlayerScreen.
+    var wasSheetOpen by remember(activity, view, active) { mutableStateOf(false) }
+    LaunchedEffect(sheetOpen, activity, view, active) {
+        val sheetClosed = wasSheetOpen && !sheetOpen
+        wasSheetOpen = sheetOpen
+        if (active && sheetClosed) activity?.window?.let {
+            applyPlayerSystemBars(WindowCompat.getInsetsController(it, view), landscape, !landscape && portraitImmersive)
         }
     }
     val visibleIndex = (if (state.lastTransitionAutomatic && !pager.isScrollInProgress) selected else pager.currentPage)
@@ -654,6 +748,8 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
 
     EpisodePlayerLayout(
         commentsVisible = showComments && active && !inPip,
+        transparentVideoStage = sharedSurface,
+        onDismissComments = dismissComments,
         modifier = Modifier.clipToBounds().testTag("player_video_stage")
             .onGloballyPositioned {
                 playerOrigin = it.positionInRoot()
@@ -682,127 +778,155 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 episodeNumber = episode.index,
                 accountKey = owner,
                 onLogin = onCommentsLogin,
-                onDismiss = { showComments = false },
+                onDismiss = dismissComments,
                 modifier = drawerModifier,
                 loadPage = { cursor -> model.loadEpisodeComments(detail.id, episode.id, cursor, expectedOwner = owner) },
                 sendComment = { text -> model.sendEpisodeComment(detail.id, episode.id, text, expectedOwner = owner) },
             )
         },
-    ) {
+    ) { resizingForComments ->
         // One persistent surface across the drama; moves with the active page during manual drags and stays
         // completely untouched during automatic sequential连播.
         if (playback.player != null) {
-            Box(Modifier.fillMaxSize().offset {
-                val offsetPages = (videoPage - pager.currentPage) - pager.currentPageOffsetFraction
+            val shouldTrackViewport = sharedSurface && active &&
+                (resizingForComments || pager.isScrollInProgress || pager.currentPage != videoPage)
+            if (sharedSurface && active && !shouldTrackViewport) {
+                SideEffect { surfaceHandoff.updateSurfaceViewport(playback.player, null) }
+            }
+            val placement = Modifier.fillMaxSize().offset {
+                val offsetPages = if (dragging) (videoPage - pager.currentPage) - pager.currentPageOffsetFraction else 0f
                 val y = if (pagerHeightPx > 0) (offsetPages * pagerHeightPx).roundToInt() else 0
                 IntOffset(0, y)
-            }) {
-                VideoSurface(playback, Modifier.fillMaxSize(), keepContentOnReset = true)
+            }.then(if (shouldTrackViewport) Modifier.onGloballyPositioned { coordinates ->
+                val topLeft = coordinates.positionInRoot()
+                val bottomRight = coordinates.localToRoot(Offset(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()))
+                surfaceHandoff.updateSurfaceViewport(playback.player, Rect(topLeft, bottomRight))
+            } else Modifier)
+            Box(placement) {
+                if (!sharedSurface) VideoSurface(playback, Modifier.fillMaxSize(), keepContentOnReset = true)
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = pictureCover.value }.background(Color.Black))
             }
         }
-        VerticalPager(state = pager, modifier = Modifier.fillMaxSize().testTag("episode_pager"),
-            key = { detail.episodes[it].id }, beyondViewportPageCount = 1,
-            userScrollEnabled = active && scrollSyncing == null && !sheetOpen && !seeking &&
-                !landscape && !inPip) { page ->
-            val isVideoPage = page == videoPage
-            Box(Modifier.fillMaxSize().then(if (isVideoPage) Modifier else Modifier.background(Color.Black))
-                .testTag("episode_page_$page"), Alignment.Center) {
-                if (isVideoPage && activeVideo != null && playback.player != null) {
-                    // 弹幕在画面之上、透明交互层之下：开关和设置都不影响单击、双击与横滑手势。
-                    // 位置只跟顶栏和状态栏有关，竖屏从标题下方开始，横屏贴顶部，底部信息区不受影响。
-                    if (state.danmaku.enabled && !inPip) {
-                        // 弹幕带按页面高度取占比，从顶栏下方开始铺：竖屏放横向视频时上方是黑边，
-                        // 弹幕就落在这块空区里，不会被框进画面里一条窄带；横屏无顶栏，直接贴顶。
-                        BoxWithConstraints(Modifier.fillMaxSize()) {
-                            // 播放页是满屏绘制（含状态栏区域），顶栏「第 N 集 / 共 M 集」大约占到 88dp，
-                            // 弹幕带从它下方起步：竖屏横向视频时正好落进上方黑边里，竖屏竖视频则贴着标题下方。
-                            val headerPad = when {
-                                landscape -> 5.dp
-                                showComments -> WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding() + 5.dp
-                                else -> 80.dp
-                            }
-                            // 竖屏底部改为红果极简选集条 + 细进度条 + 剧名，留白收紧至 112dp。
-                            val footerPad = if (landscape || showComments) 0.dp else 112.dp
-                            val bandHeight = ((maxHeight - headerPad - footerPad) *
-                                DanmakuPrefs.coverageFraction(state.danmaku.coverage)).coerceAtLeast(0.dp)
-                            if (bandHeight > 0.dp) {
-                                // 行距固定，最后一行可能多顶出半行，所以视图要比带子再高 0.6 行，
-                                // 否则多出来的那一行会被自身边界裁掉；多出的部分透明、不挡操作。
-                                val density = LocalDensity.current
-                                val bandPx = with(density) { bandHeight.toPx() }
-                                val slackPx = with(density) {
-                                    (18.dp * DanmakuPrefs.fontScale(state.danmaku.font)).toPx() * 0.8f
+        // Keep landscape touch coordinates fixed while the pager carries the active picture away.
+        val landscapeInteraction = landscape && !showComments && !touchLocked && activeVideo != null && playback.player != null
+        PlayerInteractionLayer(
+            modifier = if (landscapeInteraction) Modifier.testTag("player_toggle") else Modifier,
+            available = landscapeInteraction,
+            enabled = active && !sheetOpen && !inPip,
+            onTap = { cleanScreen = !cleanScreen },
+            onDoubleTap = { togglePlaybackFromVideo() },
+            onHoldSpeedChange = { holding -> doubleSpeedHeld = holding && playback.isPlaying && !sheetOpen },
+            onHoldSwipeDown = toggleSpeedLock,
+            tapLabel = if (playback.playWhenReady && !playback.ended) "暂停" else "播放",
+            onAccessibilityClick = togglePlaybackFromVideo,
+            accessibilityActions = listOf(
+                (if (cleanScreen) "显示控制栏" else "隐藏控制栏") to { cleanScreen = !cleanScreen },
+            ),
+            onSeekDrag = seekDrag,
+            landscapeGestures = state.playerGestures,
+            onLandscapeVerticalDrag = landscapeVerticalDrag,
+            onLandscapeEpisodeDrag = landscapeEpisodeDrag,
+        ) {
+            VerticalPager(state = pager, modifier = Modifier.fillMaxSize().testTag("episode_pager"),
+                key = { detail.episodes[it].id }, beyondViewportPageCount = 1,
+                userScrollEnabled = active && scrollSyncing == null && !sheetOpen && !seeking &&
+                    !landscape && !inPip) { page ->
+                val isVideoPage = page == videoPage
+                Box(Modifier.fillMaxSize().then(if (isVideoPage) Modifier else Modifier.background(Color.Black))
+                    .testTag("episode_page_$page"), Alignment.Center) {
+                    if (isVideoPage && activeVideo != null && playback.player != null) {
+                        // 弹幕在画面之上、透明交互层之下：开关和设置都不影响单击、双击与横滑手势。
+                        // 位置只跟顶栏和状态栏有关，竖屏从标题下方开始，横屏贴顶部，底部信息区不受影响。
+                        if (!state.offlinePlayback && state.danmaku.enabled && !inPip) {
+                            // 弹幕带按页面高度取占比，从顶栏下方开始铺：竖屏放横向视频时上方是黑边，
+                            // 弹幕就落在这块空区里，不会被框进画面里一条窄带；横屏无顶栏，直接贴顶。
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                // 播放页是满屏绘制（含状态栏区域），顶栏「第 N 集 / 共 M 集」大约占到 88dp，
+                                // 弹幕带从它下方起步：竖屏横向视频时正好落进上方黑边里，竖屏竖视频则贴着标题下方。
+                                val headerPad = when {
+                                    landscape -> 5.dp
+                                    showComments -> WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding() + 5.dp
+                                    else -> 80.dp
                                 }
-                                DanmakuOverlay(seriesId = detail.id, episodeId = detail.episodes[selected].id,
-                                    durationMs = playback.durationMs, player = playback.player, settings = state.danmaku,
-                                    bandHeightPx = bandPx,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .height(with(density) { (bandPx + slackPx).toDp() })
-                                        .align(Alignment.TopCenter).offset(y = headerPad))
+                                // 竖屏底部改为红果极简选集条 + 细进度条 + 剧名，留白收紧至 112dp。
+                                val footerPad = if (landscape || showComments) 0.dp else 112.dp
+                                val bandHeight = ((maxHeight - headerPad - footerPad) *
+                                    DanmakuPrefs.coverageFraction(state.danmaku.coverage)).coerceAtLeast(0.dp)
+                                if (bandHeight > 0.dp) {
+                                    // 行距固定，最后一行可能多顶出半行，所以视图要比带子再高 0.6 行，
+                                    // 否则多出来的那一行会被自身边界裁掉；多出的部分透明、不挡操作。
+                                    val density = LocalDensity.current
+                                    val bandPx = with(density) { bandHeight.toPx() }
+                                    val slackPx = with(density) {
+                                        (18.dp * DanmakuPrefs.fontScale(state.danmaku.font)).toPx() * 0.8f
+                                    }
+                                    DanmakuOverlay(seriesId = detail.id, episodeId = detail.episodes[selected].id,
+                                        durationMs = playback.durationMs, player = playback.player, settings = state.danmaku,
+                                        bandHeightPx = bandPx,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .height(with(density) { (bandPx + slackPx).toDp() })
+                                            .align(Alignment.TopCenter).offset(y = headerPad))
+                                }
                             }
                         }
-                    }
-                    // A tap toggles controls and a double tap toggles playback. Swipe sideways to seek
-                    // when enabled. Once a long press starts, moving keeps the temporary speed until release.
-                    if (showComments) {
-                        val playing = playback.playWhenReady && !playback.ended
-                        val label = if (playing) "暂停播放" else "继续播放"
-                        Box(Modifier.fillMaxSize().testTag("player_comment_video")
-                            .clickable(onClickLabel = label, role = Role.Button, onClick = togglePlayback)
-                            .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-                            if (!playing && state.firstFrameRendered) {
-                                RoundedPlayIcon(size = 48.dp)
-                            }
+                        // Normal portrait swipes belong to the pager. Hold first to scrub the picture.
+                        if (!landscape && !showComments && !touchLocked) PlayerInteractionLayer(modifier = Modifier.fillMaxSize().testTag("player_toggle"),
+                            enabled = !sheetOpen && !inPip, onTap = { cleanScreen = !cleanScreen },
+                            onDoubleTap = { togglePlaybackFromVideo() },
+                            onHoldSpeedChange = { holding ->
+                                // Holding a paused video must not resume it or change the saved speed.
+                                doubleSpeedHeld = holding && playback.isPlaying && !sheetOpen
+                            },
+                            onHoldSwipeDown = toggleSpeedLock,
+                            tapLabel = if (playback.playWhenReady && !playback.ended) "暂停" else "播放",
+                            onAccessibilityClick = togglePlaybackFromVideo,
+                            accessibilityActions = listOf(
+                                (if (cleanScreen) "显示控制栏" else "隐藏控制栏") to { cleanScreen = !cleanScreen },
+                            ), onSeekDrag = seekDrag)
+                        // A drag starting on this button must still reach the parent episode pager.
+                        if (!landscape && !chromeHidden && state.firstFrameRendered && state.playbackError == null &&
+                            !pager.isScrollInProgress && isLandscapeVideo(playback.videoWidth, playback.videoHeight)
+                        ) BoxWithConstraints(Modifier.fillMaxSize()) {
+                            val top = fullScreenButtonTop(maxWidth.value, maxHeight.value, playback.videoWidth, playback.videoHeight, 14f)
+                            FullScreenWatchButton(onClick = { activity?.requestPlayerFullScreen(true) },
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = top.dp))
                         }
-                    } else if (!touchLocked) PlayerInteractionLayer(modifier = Modifier.fillMaxSize().testTag("player_toggle"),
-                        enabled = !sheetOpen && !inPip, onTap = { cleanScreen = !cleanScreen },
-                        onDoubleTap = { togglePlayback() },
-                        onHoldSpeedChange = { holding ->
-                            // Holding a paused video must not resume it or change the saved speed.
-                            doubleSpeedHeld = holding && playback.isPlaying && !sheetOpen
-                        }, tapLabel = if (playback.playWhenReady && !playback.ended) "暂停" else "播放",
-                        onAccessibilityClick = togglePlayback,
-                        accessibilityActions = listOf(
-                            (if (cleanScreen) "显示控制栏" else "隐藏控制栏") to { cleanScreen = !cleanScreen },
-                        ), onSeekDrag = seekDrag,
-                        landscapeGestures = if (landscape) state.playerGestures else null,
-                        onLandscapeVerticalDrag = if (landscape) landscapeVerticalDrag else null,
-                        onLandscapeEpisodeChange = { direction ->
-                            if (landscape && active && !seeking && scrollSyncing == null && page == selected) {
-                                if (direction > 0) model.nextEpisode() else model.previousEpisode()
-                            }
-                        })
-                }
-                when {
-                    // The small window shows only the picture, or a small spinner while the next one loads.
-                    inPip -> if (isVideoPage && loadingAllowed && (state.preparing || playback.player == null || (playback.isBuffering && playback.playWhenReady)))
-                        CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
-                    // Neighbouring episodes carry their number, so a manual swipe visibly brings the next one in.
-                    !isVideoPage -> EpisodePlaceholder(detail.episodes[page].index, detail.title)
-                    // While manually sliding to an episode that has no picture yet, show its number rather than an empty frame.
-                    pager.isScrollInProgress && !state.lastTransitionAutomatic -> if (activeVideo == null || playback.player == null)
-                        EpisodePlaceholder(detail.episodes[page].index, detail.title)
-                    // Only the picture while it can show; loading with no picture and errors still appear.
-                    chromeHidden && !state.preparing && activeVideo != null && playback.player != null && state.playbackError == null -> Unit
-                    state.playbackError != null -> Column(Modifier.padding(horizontal = 34.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(state.playbackError, color = Color.White, fontSize = 14.sp, lineHeight = 23.sp,
-                            modifier = Modifier.testTag("media_status"))
-                        if (!touchLocked) Button(onClick = model::retryPlayback, modifier = Modifier.testTag("retry_playback"), shape = RoundedCornerShape(13.dp)) { Text("重新播放") }
                     }
-                    state.preparing || (activeVideo != null && playback.player == null) || (playback.isBuffering && playback.playWhenReady) -> if (loadingAllowed) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                            CircularProgressIndicator(Modifier.size(32.dp), color = Color.White, strokeWidth = 2.dp)
-                            Text(if (state.preparing) preparationLabel(state.preparationStage) else "正在缓冲", color = Color.White.copy(alpha = .85f), fontSize = 12.sp,
+                    when {
+                        // The small window shows only the picture, or a small spinner while the next one loads.
+                        inPip -> if (isVideoPage && loadingAllowed && (state.preparing || playback.player == null || (playback.isBuffering && playback.playWhenReady)))
+                            CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                        // While dragging, the incoming page has no decoder yet. Once settled, keep
+                        // the previous frame and delay the spinner for fast switches.
+                        !isVideoPage -> if (dragging) EpisodePlaceholder(detail.episodes[page].index)
+                        waitingForEpisode -> if (loadingAllowed) EpisodePlaceholder(detail.episodes[page].index)
+                        dragging || seeking -> Unit
+                        // Only the picture while it can show; loading with no picture and errors still appear.
+                        chromeHidden && !state.preparing && activeVideo != null && playback.player != null && state.playbackError == null -> Unit
+                        state.playbackError != null -> Column(Modifier.padding(horizontal = 34.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text(state.playbackError, color = Color.White, fontSize = 14.sp, lineHeight = 23.sp,
                                 modifier = Modifier.testTag("media_status"))
-                            if (state.preparing && !touchLocked) TextButton(onClick = model::closePlayer) { Text(if (state.playerReturnsToDetail) "返回详情" else "返回", color = Color.White.copy(alpha = .75f)) }
+                            if (!touchLocked) Button(onClick = model::retryPlayback, modifier = Modifier.testTag("retry_playback"), shape = RoundedCornerShape(13.dp)) { Text("重新播放") }
                         }
-                    }
-                    activeVideo != null && playback.player != null && (!playback.playWhenReady || playback.ended) -> {
-                        IconButton(onClick = togglePlayback, modifier = Modifier.size(84.dp).testTag("player_resume")
-                            .semantics { contentDescription = if (playback.ended) "重新播放" else "继续播放" }) {
-                            RoundedPlayIcon(size = 64.dp)
+                        state.preparing || (activeVideo != null && playback.player == null) || (playback.isBuffering && playback.playWhenReady) -> if (loadingAllowed) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                                CircularProgressIndicator(Modifier.size(32.dp), color = Color.White, strokeWidth = 2.dp)
+                                val loadingText = when {
+                                    state.preparing && state.offlinePlayback -> "正在读取下载文件"
+                                    state.preparing -> preparationLabel(state.preparationStage)
+                                    else -> "正在缓冲"
+                                }
+                                Text(loadingText, color = Color.White.copy(alpha = .85f), fontSize = 12.sp,
+                                    modifier = Modifier.testTag("media_status"))
+                                if (state.preparing && !touchLocked) TextButton(onClick = model::closePlayer) { Text(if (state.playerReturnsToDetail) "返回详情" else "返回", color = Color.White.copy(alpha = .75f)) }
+                            }
+                        }
+                        activeVideo != null && playback.player != null && (!playback.playWhenReady || playback.ended) -> {
+                            IconButton(onClick = togglePlayback, modifier = Modifier.size(84.dp).testTag("player_resume")
+                                .semantics { contentDescription = if (playback.ended) "重新播放" else "继续播放" }) {
+                                RoundedPlayIcon(size = 64.dp)
+                            }
                         }
                     }
                 }
@@ -823,18 +947,27 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         ) {
             renderedGestureHud?.let { (kind, level) -> PlayerGestureHud(kind, level) }
         }
-        // Holding plays at 2× with the controls gone; the pill says so until release.
-        AnimatedVisibility(temporaryDoubleSpeed, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
-            enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
+        // 长按期间常驻气泡，锁定切换时短暂提示。
+        AnimatedVisibility(
+            (doubleSpeedHeld || lockHint != null) && activeVideo != null && !sheetOpen,
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
+            enter = fadeIn(tween(180)), exit = fadeOut(tween(180)),
+        ) {
             Row(Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = .5f))
                 .padding(horizontal = 13.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(AppIcons.FastForward, null, Modifier.size(16.dp), tint = Color.White)
-                Text(" ${playbackSpeedLabel(holdSpeed)} 临时加速中", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                val label = when {
+                    doubleSpeedHeld && speedLocked -> "已锁定 ${playbackSpeedLabel(holdSpeed)}，下滑解除"
+                    doubleSpeedHeld -> "${playbackSpeedLabel(holdSpeed)} 临时加速中 · 下滑锁定"
+                    else -> lockHint.orEmpty()
+                }
+                val seekHint = if (doubleSpeedHeld && !landscape) " · 横滑调进度" else ""
+                Text(" $label$seekHint", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
         val noticeText = state.playerNotice
         AnimatedVisibility(
-            visible = !temporaryDoubleSpeed && !inPip && noticeText != null,
+            visible = !holdActive && !inPip && noticeText != null,
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 54.dp),
             enter = fadeIn(tween(160)),
             exit = fadeOut(tween(180)),
@@ -856,7 +989,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
 
         if (!touchLocked) AnimatedVisibility(!chromeHidden, Modifier.align(Alignment.TopCenter), enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
             if (landscape) {
-                PlayerTopBar(episodeIndex = visibleEpisode.index, episodeCount = detail.episodes.size,
+                PlayerTopBar(episodeIndex = visibleEpisode.index.takeUnless { switching }, episodeCount = detail.episodes.size,
                     statusBarInsets = WindowInsets(0, 0, 0, 0),
                     onBack = onPlayerBack,
                     onShowEpisodes = { showEpisodes = true },
@@ -869,7 +1002,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                     onMore = { moreSubview = PlayerMoreSubview.MAIN; showMore = true })
             } else {
                 PortraitPlayerTopBar(
-                    episodeIndex = visibleEpisode.index,
+                    episodeIndex = visibleEpisode.index.takeUnless { switching },
                     sleepBadge = state.sleepTimer.badgeText,
                     backgroundPlayback = state.backgroundPlayback,
                     onBack = onPlayerBack,
@@ -879,27 +1012,36 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             }
         }
 
-        // Just under a picture wider than tall, as in the official app; landscape is already full screen.
-        val fullScreenOffered = !landscape && !chromeHidden && activeVideo != null && playback.player != null &&
-            state.firstFrameRendered && state.playbackError == null && !pager.isScrollInProgress &&
-            isLandscapeVideo(playback.videoWidth, playback.videoHeight)
-        if (fullScreenOffered) BoxWithConstraints(Modifier.fillMaxSize()) {
-            val top = fullScreenButtonTop(maxWidth.value, maxHeight.value, playback.videoWidth, playback.videoHeight, 14f)
-            FullScreenWatchButton(onClick = { activity?.requestPlayerFullScreen(true) },
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = top.dp))
-        }
-
         AnimatedVisibility(!chromeHidden, Modifier.align(Alignment.BottomEnd), enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
+            val initialFavorite = remember(detail.id) { anyFavorite }
+            val favoriteDelta = when {
+                anyFavorite && !initialFavorite -> 1L
+                !anyFavorite && initialFavorite -> -1L
+                else -> 0L
+            }
+            val displayFavorites = if (detail.favorites > 0L) (detail.favorites + favoriteDelta).coerceAtLeast(0L) else 0L
+            val currentEpisodeCommentCount = detail.episodes.getOrNull(selected)?.commentCount ?: 0L
             Column(Modifier.windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars)
                 .only(WindowInsetsSides.End + WindowInsetsSides.Bottom))
                 .padding(end = 12.dp, bottom = if (landscape) 84.dp else 118.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                PlayerRailAction(if (anyFavorite) "已收藏" else "收藏", if (anyFavorite) AppIcons.StarFilled else AppIcons.Star,
-                    tint = if (anyFavorite) Orange else Color.White, label = if (anyFavorite) "取消收藏" else "收藏",
-                    tag = "player_favorite_options", enabled = !favoriteBusy && active, onClick = { model.toggleFavorite(card) })
-                PlayerRailAction("评论", AppIcons.Comment, label = "本集评论", tag = "player_episode_comments",
+                PlayerRailAction(
+                    text = formatRailCount(displayFavorites, if (anyFavorite) "已收藏" else "收藏"),
+                    icon = if (anyFavorite) AppIcons.StarFilled else AppIcons.Star,
+                    tint = if (anyFavorite) Orange else Color.White,
+                    label = if (anyFavorite) "取消收藏" else "收藏",
+                    tag = "player_favorite_options",
+                    enabled = !favoriteBusy && active,
+                    onClick = { model.toggleFavorite(card) },
+                )
+                if (!state.offlinePlayback) PlayerRailAction(
+                    text = formatRailCount(currentEpisodeCommentCount, "评论"),
+                    icon = AppIcons.Comment,
+                    label = "本集评论",
+                    tag = "player_episode_comments",
                     enabled = active && !sheetOpen && !pager.isScrollInProgress && visibleIndex == selected,
-                    onClick = { showComments = true })
+                    onClick = { showComments = true },
+                )
             }
         }
 
@@ -927,16 +1069,47 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         val fraction = seekFraction ?: if (duration > 0) (playback.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
         val displayedPosition = seekFraction?.let { (duration * it).toLong() } ?: playback.positionMs
         val bufferedFraction = if (duration > 0) playback.bufferedPositionMs.toFloat() / duration else 0f
-        val seekEnabled = duration > 0 && activeVideo != null && state.playbackError == null
-        val onSeekChanged: (Float) -> Unit = { seeking = true; seekFraction = it }
-        val onSeekFinished: () -> Unit = {
-            val video = activeVideo
-            if (video != null && duration > 0) {
-                val target = ((seekFraction ?: fraction) * duration).toLong().coerceIn(0, duration)
-                playback.player?.seekTo(target)
-                model.savePosition(video.episodeId, target, video.requestId, duration)
+        val player = playback.player
+        val seekEnabled = duration > 0 && activeVideo != null && player != null && state.playbackError == null
+        // Media3 coalesces rapid seeks and suppresses audio during scrubbing without changing
+        // playWhenReady. Losing the slider (rotation, PiP, new episode) must release that suppression.
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(player, activeVideo?.requestId, landscape, lifecycle) {
+            fun cancelScrub() {
+                if (player != null && !player.isReleased && player.isScrubbingModeEnabled) {
+                    player.setScrubbingModeEnabled(false)
+                    seeking = false
+                    seekFraction = null
+                }
             }
-            seeking = false; seekFraction = null
+            val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) cancelScrub() }
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                cancelScrub()
+            }
+        }
+        val onSeekChanged: (Float) -> Unit = { value ->
+            if (player != null && activeVideo != null && playback.matchesRequest(activeVideo.requestId)) {
+                seeking = true
+                seekFraction = value
+                if (!player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(true)
+                // Let the end-of-episode action run only on release, never during a drag past the end.
+                player.seekTo((value * duration).toLong().coerceIn(0L, (duration - 1).coerceAtLeast(0)))
+            }
+        }
+        val onSeekFinished: () -> Unit = {
+            val value = seekFraction
+            if (player != null && !player.isReleased && player.isScrubbingModeEnabled) {
+                player.setScrubbingModeEnabled(false)
+                if (activeVideo != null && value != null && duration > 0 && playback.matchesRequest(activeVideo.requestId)) {
+                    val target = (value * duration).toLong().coerceIn(0, duration)
+                    player.seekTo(target)
+                    model.savePosition(activeVideo.episodeId, target, activeVideo.requestId, duration)
+                }
+            }
+            seeking = false
+            seekFraction = null
         }
         val durationLabel = if (duration > 0) playerTime(duration) else "--:--"
 
@@ -973,13 +1146,15 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                             modifier = Modifier.size(26.dp))
                     }
                     Spacer(Modifier.weight(1f))
-                    DanmakuControl(enabled = state.danmaku.enabled, onToggle = { model.setDanmakuEnabled(!state.danmaku.enabled) },
-                        onSettings = { showDanmaku = true })
-                    qualityButton()
+                    if (!state.offlinePlayback) {
+                        DanmakuControl(enabled = state.danmaku.enabled, onToggle = { model.setDanmakuEnabled(!state.danmaku.enabled) },
+                            onSettings = { showDanmaku = true })
+                        qualityButton()
+                    }
                     TextButton(onClick = { showSpeed = !showSpeed; if (showSpeed) showQuality = false }, modifier = Modifier.testTag("player_speed")
                         .onGloballyPositioned { speedAnchor = it.boundsInRoot() }
-                        .semantics { contentDescription = "播放速度，当前${playbackSpeedLabel(state.playbackSpeed)}" }) {
-                        Text("倍速 ${playbackSpeedLabel(state.playbackSpeed)}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        .semantics { contentDescription = "播放速度，当前${playbackSpeedLabel(state.effectivePlaybackSpeed)}" }) {
+                        Text("倍速 ${playbackSpeedLabel(state.effectivePlaybackSpeed)}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                     IconButton(onClick = { activity?.requestPlayerFullScreen(false) },
                         modifier = Modifier.testTag("player_exit_full_screen").semantics { contentDescription = "退出全屏" }) {
@@ -1045,11 +1220,11 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, null, tint = Orange, modifier = Modifier.size(16.dp))
+                                Icon(AppIcons.FormatListBulleted, null, tint = Orange, modifier = Modifier.size(16.dp))
                                 Text("选集 · 共 ${detail.episodes.size} 集", color = Color.White, fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Icon(Icons.Rounded.KeyboardArrowUp, null, tint = Color.White.copy(alpha = 0.62f), modifier = Modifier.size(18.dp))
+                            Icon(AppIcons.ExpandLess, null, tint = Color.White.copy(alpha = 0.62f), modifier = Modifier.size(18.dp))
                         }
                     }
                     // Quick Danmaku toggle
@@ -1090,11 +1265,11 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                             .testTag("player_speed")
                             .onGloballyPositioned { speedAnchor = it.boundsInRoot() }
                             .clickable(onClickLabel = "播放速度") { showSpeed = !showSpeed; if (showSpeed) showQuality = false }
-                            .semantics { contentDescription = "播放速度，当前${playbackSpeedLabel(state.playbackSpeed)}" }
+                            .semantics { contentDescription = "播放速度，当前${playbackSpeedLabel(state.effectivePlaybackSpeed)}" }
                             .padding(horizontal = 9.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(playbackSpeedLabel(state.playbackSpeed), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(playbackSpeedLabel(state.effectivePlaybackSpeed), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1102,7 +1277,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         }
 
         if (showSpeed && !chromeHidden) speedAnchor?.let { anchor ->
-            PlaybackOptionPicker(state.playbackSpeed, PlaybackSpeeds.asReversed(), anchor, playerOrigin,
+            PlaybackOptionPicker(state.effectivePlaybackSpeed, PlaybackSpeeds.asReversed(), anchor, playerOrigin,
                 tag = "player_speed", optionName = "倍速", label = ::playbackSpeedLabel,
                 onSelect = { model.setPlaybackSpeed(it); showSpeed = false }, onDismiss = { showSpeed = false },
                 itemMinHeight = 40.dp)
@@ -1117,7 +1292,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         }
 
         PlayerSidePanel(visible = landscape && showEpisodes, onDismiss = { showEpisodes = false }, tag = "player_episode_panel") {
-            EpisodeChooser(detail, selected, Modifier.weight(1f)) { index ->
+            EpisodeChooser(detail, selected, Modifier.weight(1f), downloadedEpisodeIds = downloadedEpisodeIds) { index ->
                 showEpisodes = false
                 model.playEpisode(index)
             }
@@ -1155,47 +1330,83 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 onSleepTimerCustomClock = { h, m -> model.setSleepTimerCustomClock(h, m) },
                 onSleepTimerFinishEpisodeChange = { model.setSleepTimerFinishCurrentEpisode(it) },
                 onChangeDanmaku = model::setDanmaku,
+                downloadedCount = downloadedEpisodeIds.size,
+                onOpenDownload = { showDownloadPicker = true },
                 onDismiss = { showMore = false; moreSubview = PlayerMoreSubview.MAIN },
             )
         }
 
-        if (active && landscape && !inPip && !sheetOpen) {
-            if (touchLocked) {
-                LockedPlayerOverlay(controlsTimeout, onUnlock = {
-                    lockRequested = false
-                    cleanScreen = false
-                })
-            } else if (!chromeHidden && !seeking) {
-                PlayerLockButton(locked = false, modifier = Modifier.align(Alignment.CenterStart), onClick = { lockRequested = true })
+        if (active && landscape && !inPip && touchLocked && !sheetOpen) {
+            LockedPlayerOverlay(controlsTimeout, onUnlock = {
+                lockRequested = false
+                cleanScreen = false
+            })
+        }
+        if (active && landscape && !inPip && !touchLocked) {
+            AnimatedVisibility(
+                visible = !chromeHidden && !seeking && !sheetOpen,
+                modifier = Modifier.align(Alignment.CenterStart),
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.88f),
+                exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.88f),
+            ) {
+                PlayerLockButton(locked = false, modifier = Modifier, onClick = { lockRequested = true })
             }
         }
-        if (levelControlsVisible) {
-            if (levelControl != null) {
+        if (active && landscape) {
+            if (levelControlsVisible && levelControl != null) {
                 Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { levelControl = null } })
             }
-            PlayerLevelControls(
-                openControl = levelControl,
-                level = controlLevel,
-                onToggle = { control ->
-                    if (levelControl == control) {
-                        levelControl = null
-                    } else {
-                        controlLevel = when (control) {
+            AnimatedVisibility(
+                visible = levelControlsVisible,
+                modifier = Modifier.align(Alignment.Center),
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
+            ) {
+                PlayerLevelControls(
+                    openControl = levelControl,
+                    level = controlLevel,
+                    holdingControl = holdingLevelControl,
+                    onToggle = { control ->
+                        holdingLevelControl = null
+                        if (levelControl == control) {
+                            levelControl = null
+                        } else {
+                            controlLevel = when (control) {
+                                PlayerLevelControl.BRIGHTNESS -> brightnessController.readLevel()
+                                PlayerLevelControl.VOLUME -> volumeController.readLevel()
+                            }
+                            levelControl = control
+                        }
+                    },
+                    onHoldStart = { control ->
+                        val initial = when (control) {
                             PlayerLevelControl.BRIGHTNESS -> brightnessController.readLevel()
                             PlayerLevelControl.VOLUME -> volumeController.readLevel()
                         }
+                        controlLevel = initial
                         levelControl = control
-                    }
-                },
-                onLevelChange = { level ->
-                    controlLevel = when (levelControl) {
-                        PlayerLevelControl.BRIGHTNESS -> brightnessController.applyLevel(level)
-                        PlayerLevelControl.VOLUME -> volumeController.applyLevel(level)
-                        null -> controlLevel
-                    }
-                },
-                modifier = Modifier.align(Alignment.Center).offset(y = (-56).dp),
-            )
+                        holdingLevelControl = control
+                        initial
+                    },
+                    onLevelChange = { control, level ->
+                        controlLevel = when (control) {
+                            PlayerLevelControl.BRIGHTNESS -> brightnessController.applyLevel(level)
+                            PlayerLevelControl.VOLUME -> volumeController.applyLevel(level)
+                        }
+                    },
+                    onHoldEnd = { control, didDrag, wasOpenAtDown ->
+                        if (holdingLevelControl == control) holdingLevelControl = null
+                        if (didDrag) {
+                            if (levelControl == control) levelControl = null
+                        } else if (wasOpenAtDown && levelControl == control) {
+                            levelControl = null
+                        }
+                    },
+                    onPressingChange = { pressed ->
+                        levelPressCount = (levelPressCount + if (pressed) 1 else -1).coerceAtLeast(0)
+                    },
+                )
+            }
         }
     }
 
@@ -1203,7 +1414,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     if (showEpisodes && !landscape) {
         ModalBottomSheet(onDismissRequest = { showEpisodes = false }, containerColor = PlayerPanelColor, contentColor = Color.White) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding()) {
-                EpisodeChooser(detail, selected, maxGridHeight = (LocalConfiguration.current.screenHeightDp * .52f).dp) { index ->
+                EpisodeChooser(detail, selected, maxGridHeight = (LocalConfiguration.current.screenHeightDp * .52f).dp, downloadedEpisodeIds = downloadedEpisodeIds) { index ->
                     showEpisodes = false
                     model.playEpisode(index)
                 }
@@ -1265,9 +1476,131 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                     onSleepTimerCustomClock = { h, m -> model.setSleepTimerCustomClock(h, m) },
                     onSleepTimerFinishEpisodeChange = { model.setSleepTimerFinishCurrentEpisode(it) },
                     onChangeDanmaku = model::setDanmaku,
+                    downloadedCount = downloadedEpisodeIds.size,
+                    onOpenDownload = { showDownloadPicker = true },
                     onDismiss = { showMore = false; moreSubview = PlayerMoreSubview.MAIN },
                 )
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showDownloadPicker && active) {
+        DownloadEpisodePicker(
+            detail = detail,
+            quality = state.playbackQuality,
+            manager = model.downloadManager,
+            currentEpisodeIndex = selected,
+            onOpenManager = {
+                showDownloadPicker = false
+                model.closePlayer()
+                model.openDownloadManager()
+            },
+            onDismiss = { showDownloadPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun SyncEpisodeBackgroundPlayback(
+    model: HongguoViewModel,
+    active: Boolean,
+    playback: VideoPlaybackUi,
+    holdingForSwipe: Boolean,
+    onTogglePlayback: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val latestPlayback by rememberUpdatedState(playback)
+    val latestHoldingForSwipe by rememberUpdatedState(holdingForSwipe)
+    val latestTogglePlayback by rememberUpdatedState(onTogglePlayback)
+    val playbackEvents = remember { MutableStateFlow(0L) }
+
+    DisposableEffect(active, model) {
+        if (!active) return@DisposableEffect onDispose {}
+        BackgroundPlaybackBridge.attach(object : BackgroundPlaybackBridge.Listener {
+            override fun onTogglePlay() {
+                if (model.state.value.preparing) model.cancelPreparation() else latestTogglePlayback()
+            }
+            override fun onNextEpisode() = model.nextEpisode()
+            override fun onPreviousEpisode() = model.previousEpisode()
+            override fun onStopBackground() {
+                if (model.state.value.preparing) model.cancelPreparation()
+                latestPlayback.player?.pause()
+                BackgroundPlaybackService.stop()
+            }
+        })
+        onDispose {
+            BackgroundPlaybackBridge.attach(null)
+            BackgroundPlaybackService.stop()
+        }
+    }
+
+    DisposableEffect(active, playback.player) {
+        val player = playback.player
+        if (!active || player == null) return@DisposableEffect onDispose {}
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) { playbackEvents.update { it + 1L } }
+        }
+        player.addListener(listener)
+        playbackEvents.update { it + 1L }
+        onDispose {
+            player.removeListener(listener)
+            playbackEvents.update { it + 1L }
+        }
+    }
+
+    LaunchedEffect(active, model, lifecycle, context) {
+        if (!active) return@LaunchedEffect
+        var notifiedSeriesId: String? = null
+        var sleepTimerPauseToken = model.state.value.sleepTimerPauseToken
+        var stoppingForTimer = false
+        // The player and ViewModel keep updating after ON_STOP, when the screen's state collection is suspended.
+        combine(model.state, playbackEvents, lifecycle.currentStateFlow) { _, _, _ -> Unit }.collect {
+            val current = model.state.value
+            val detail = current.detail
+            val episode = detail?.episodes?.getOrNull(current.episodePosition)
+            val player = latestPlayback.player
+            if (current.sleepTimerPauseToken != sleepTimerPauseToken) {
+                sleepTimerPauseToken = current.sleepTimerPauseToken
+                stoppingForTimer = true
+            }
+            if (stoppingForTimer || !current.backgroundPlayback || !current.playerOpen || detail == null ||
+                episode == null || current.playbackError != null) {
+                notifiedSeriesId = null
+                BackgroundPlaybackService.stop()
+                if (player?.playWhenReady != true) stoppingForTimer = false
+                return@collect
+            }
+
+            val foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            val requestId = current.video?.requestId
+            val currentMedia = requestId != null && latestPlayback.matchesRequest(requestId)
+            val requestedPlaying = player?.playWhenReady == true ||
+                (foreground && latestHoldingForSwipe && latestPlayback.playWhenReady)
+            val playing = currentMedia && requestedPlaying && player != null && player.playerError == null &&
+                (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+            val pausedInBackground = !foreground && currentMedia && !requestedPlaying &&
+                notifiedSeriesId == detail.id && player?.playbackState == Player.STATE_READY
+            if (playing || pausedInBackground) {
+                notifiedSeriesId = detail.id
+                val sleepLabel = current.sleepTimer.badgeText?.let { " · 定时 $it" }.orEmpty()
+                BackgroundPlaybackService.sync(
+                    context = context,
+                    title = detail.title,
+                    subtitle = "第 ${episode.index} 集 / 共 ${detail.episodes.size} 集$sleepLabel",
+                    playing = playing,
+                    hasPrev = current.episodePosition > 0,
+                    hasNext = current.episodePosition < detail.episodes.lastIndex,
+                    canStart = foreground,
+                )
+            } else {
+                // Keep the existing notification through the media handoff and change it when the next source is attached.
+                val awaitingMedia = current.resumePlayWhenReady && (current.preparing || (requestId != null && !currentMedia))
+                if (notifiedSeriesId != detail.id || !awaitingMedia) {
+                    notifiedSeriesId = null
+                    BackgroundPlaybackService.stop()
+                }
             }
         }
     }
@@ -1276,7 +1609,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PortraitPlayerTopBar(
-    episodeIndex: Int,
+    episodeIndex: Int?,
     sleepBadge: String?,
     backgroundPlayback: Boolean,
     onBack: () -> Unit,
@@ -1302,7 +1635,7 @@ private fun PortraitPlayerTopBar(
         ) {
             Icon(AppIcons.ChevronLeft, null, tint = Color.White, modifier = Modifier.size(32.dp))
         }
-        Text(
+        if (episodeIndex != null) Text(
             "第 $episodeIndex 集",
             color = Color.White,
             fontSize = 16.sp,
@@ -1323,7 +1656,7 @@ private fun PortraitPlayerTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(Icons.Rounded.Bedtime, null, tint = Orange, modifier = Modifier.size(12.dp))
+                Icon(AppIcons.Bedtime, null, tint = Orange, modifier = Modifier.size(12.dp))
                 Text(sleepBadge, color = Orange, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }
@@ -1339,7 +1672,7 @@ private fun PortraitPlayerTopBar(
                     .clickable(onClickLabel = "后台播放已开启", onClick = onMore),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Headphones, null, tint = Orange, modifier = Modifier.size(16.dp))
+                Icon(AppIcons.Headphones, null, tint = Orange, modifier = Modifier.size(16.dp))
             }
             Spacer(Modifier.width(4.dp))
         }
@@ -1347,7 +1680,7 @@ private fun PortraitPlayerTopBar(
             onClick = onMore,
             modifier = Modifier.testTag("player_more").semantics { contentDescription = "更多设置" },
         ) {
-            Icon(Icons.Rounded.MoreHoriz, null, tint = Color.White, modifier = Modifier.size(26.dp))
+            Icon(AppIcons.MoreHoriz, null, tint = Color.White, modifier = Modifier.size(26.dp))
         }
     }
 }
@@ -1355,18 +1688,29 @@ private fun PortraitPlayerTopBar(
 @Composable
 private fun EpisodePlayerLayout(
     commentsVisible: Boolean,
+    transparentVideoStage: Boolean,
+    onDismissComments: () -> Unit,
     modifier: Modifier,
     drawer: @Composable (Modifier) -> Unit,
-    playback: @Composable BoxScope.() -> Unit,
+    playback: @Composable BoxScope.(resizingForComments: Boolean) -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).imePadding()
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (transparentVideoStage) Modifier else Modifier.background(Color.Black)).imePadding()
         .semantics { testTagsAsResourceId = true }) {
         val drawerHeight = episodeCommentsDrawerHeight(maxHeight)
+        val commentsTransition = updateTransition(commentsVisible, label = "episode_comments")
+        val resizingForComments = commentsVisible || commentsTransition.currentState || commentsTransition.isRunning
         Column(Modifier.fillMaxSize()) {
             // Resize the same video surface while the drawer opens and closes.
-            Box(Modifier.weight(1f).fillMaxWidth().then(modifier), content = playback)
-            AnimatedVisibility(
-                visible = commentsVisible,
+            Box(Modifier.weight(1f).fillMaxWidth().then(modifier)) {
+                playback(resizingForComments)
+                if (resizingForComments) {
+                    Box(Modifier.matchParentSize().testTag("player_comment_video")
+                        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onDismissComments)
+                        .semantics { contentDescription = "关闭评论" })
+                }
+            }
+            commentsTransition.AnimatedVisibility(
+                visible = { it },
                 enter = expandVertically(expandFrom = Alignment.Top, animationSpec = tween(260)),
                 exit = shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = tween(220)),
             ) {
@@ -1416,27 +1760,97 @@ private fun DramaInfo(detail: DramaDetail, selected: Int, modifier: Modifier = M
     }
 }
 
+private const val PlayerEpisodeRangeSize = 30
+
+/** Jump within the continuous grid without changing the playing episode. */
+@Composable
+private fun PlayerEpisodeRanges(episodes: List<Episode>, selected: Int, grid: LazyGridState) {
+    val scope = rememberCoroutineScope()
+    val tabs = rememberLazyListState(initialFirstVisibleItemIndex = selected / PlayerEpisodeRangeSize)
+    var target by remember(grid) { mutableIntStateOf(selected) }
+    val activeRange by remember(grid, episodes.size) {
+        derivedStateOf {
+            val first = grid.firstVisibleItemIndex
+            // A short final range cannot always scroll to the top. Keep an explicit jump highlighted there.
+            val anchor = when {
+                grid.canScrollForward -> first
+                target >= first -> target
+                else -> episodes.lastIndex
+            }
+            anchor / PlayerEpisodeRangeSize
+        }
+    }
+    LaunchedEffect(activeRange) {
+        val layout = tabs.layoutInfo
+        if (layout.visibleItemsInfo.none {
+                it.index == activeRange && it.offset >= layout.viewportStartOffset && it.offset + it.size <= layout.viewportEndOffset
+            }) tabs.scrollToItem(activeRange)
+    }
+    LazyRow(Modifier.fillMaxWidth().testTag("player_episode_ranges"), state = tabs,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(episodes.lastIndex / PlayerEpisodeRangeSize + 1) { range ->
+            val start = range * PlayerEpisodeRangeSize
+            val end = minOf(start + PlayerEpisodeRangeSize - 1, episodes.lastIndex)
+            val active = range == activeRange
+            Box(
+                Modifier.testTag("player_episode_range_$range")
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (active) Orange else Color.Transparent)
+                    .quietSelectable(active) {
+                        target = start
+                        scope.launch { grid.scrollToItem(start) }
+                    }
+                    .heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("${episodes[start].index}-${episodes[end].index}", color = Color.White.copy(alpha = if (active) 1f else .75f),
+                    fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            }
+        }
+    }
+}
+
 /**
  * The episode grid, current episode highlighted and scrolled into view. The grid stops at [maxGridHeight], or without
  * one fills whatever height [modifier] gives the chooser.
  */
 @Composable
-private fun EpisodeChooser(detail: DramaDetail, selected: Int, modifier: Modifier = Modifier, maxGridHeight: Dp? = null,
+internal fun EpisodeChooser(detail: DramaDetail, selected: Int, modifier: Modifier = Modifier, maxGridHeight: Dp? = null,
+                           downloadedEpisodeIds: Set<String> = emptySet(),
                            onChoose: (Int) -> Unit) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(13.dp)) {
         Text(detail.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text("共 ${detail.episodes.size} 集 · 当前第 ${detail.episodes[selected].index} 集", color = Color.White.copy(alpha = .65f), fontSize = 12.sp)
-        val grid = rememberLazyGridState(initialFirstVisibleItemIndex = (selected / 5) * 5)
+        val cachedNote = if (downloadedEpisodeIds.isNotEmpty()) " · 已缓存 ${downloadedEpisodeIds.size} 集" else ""
+        Text("共 ${detail.episodes.size} 集 · 当前第 ${detail.episodes[selected].index} 集$cachedNote", color = Color.White.copy(alpha = .65f), fontSize = 12.sp)
+        val grid = key(detail.id, selected) { rememberLazyGridState(initialFirstVisibleItemIndex = (selected / 5) * 5) }
+        if (detail.episodes.size > PlayerEpisodeRangeSize) PlayerEpisodeRanges(detail.episodes, selected, grid)
         LazyVerticalGrid(columns = GridCells.Fixed(5), state = grid,
             modifier = (if (maxGridHeight != null) Modifier.heightIn(max = maxGridHeight) else Modifier.weight(1f, fill = false))
                 .fillMaxWidth().testTag("player_episode_list"),
             horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             itemsIndexed(detail.episodes, key = { _, episode -> episode.id }) { index, episode ->
-                Surface(color = if (index == selected) Orange else Color.White.copy(alpha = .08f), shape = RoundedCornerShape(11.dp),
-                    modifier = Modifier.height(44.dp).testTag("player_episode_$index").clip(RoundedCornerShape(11.dp)).clickable {
-                        onChoose(index)
-                    }) {
-                    Box(contentAlignment = Alignment.Center) { Text("${episode.index}", color = Color.White, fontSize = 14.sp) }
+                val isCached = episode.id in downloadedEpisodeIds
+                val playing = index == selected
+                Surface(color = if (playing) Orange else Color.White.copy(alpha = .08f), shape = RoundedCornerShape(11.dp),
+                    modifier = Modifier.height(44.dp).testTag("player_episode_$index")
+                        .semantics {
+                            this.selected = playing
+                            if (isCached) stateDescription = "已缓存"
+                        }
+                        .clip(RoundedCornerShape(11.dp)).clickable { onChoose(index) }) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("${episode.index}", color = Color.White, fontSize = 14.sp)
+                        if (isCached) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (playing) Color.White else StatusOk)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1447,7 +1861,7 @@ private fun EpisodeChooser(detail: DramaDetail, selected: Int, modifier: Modifie
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlayerTopBar(
-    episodeIndex: Int,
+    episodeIndex: Int?,
     episodeCount: Int,
     onBack: () -> Unit,
     onShowEpisodes: () -> Unit,
@@ -1492,7 +1906,7 @@ internal fun PlayerTopBar(
                     }
                     Spacer(Modifier.width(10.dp))
                 }
-                Text("第 $episodeIndex 集 / 共 $episodeCount 集", color = Color.White, fontSize = labelSize,
+                if (episodeIndex != null) Text("第 $episodeIndex 集 / 共 $episodeCount 集", color = Color.White, fontSize = labelSize,
                     fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
             }
             if (showSystemStatus) {
@@ -1518,7 +1932,7 @@ internal fun PlayerTopBar(
                 onClick = onMore,
                 modifier = Modifier.testTag("player_more").semantics { contentDescription = "更多设置" },
             ) {
-                Icon(Icons.Rounded.MoreHoriz, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                Icon(AppIcons.MoreHoriz, null, tint = Color.White, modifier = Modifier.size(24.dp))
             }
         }
     }
@@ -1613,12 +2027,12 @@ private const val EpisodeSwitchLoadingDelayMillis = 300L
 private const val FullScreenControlsMillis = 4_000L
 
 @Composable
-private fun EpisodePlaceholder(index: Int, title: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(horizontal = 40.dp).testTag("episode_placeholder_$index")) {
-        Text("第 $index 集", color = Color.White.copy(alpha = .78f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Text(title, color = Color.White.copy(alpha = .45f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+private fun EpisodePlaceholder(index: Int) {
+    CircularProgressIndicator(
+        modifier = Modifier.size(32.dp).testTag("episode_placeholder_$index")
+            .semantics { contentDescription = "正在切换剧集" },
+        color = Color.White, strokeWidth = 2.dp,
+    )
 }
 
 private fun playerTime(positionMs: Long): String {

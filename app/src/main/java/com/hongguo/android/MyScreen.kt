@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,6 +41,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +73,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.hongguo.account.AccountSection
@@ -128,10 +132,21 @@ internal fun MyScreen(
             onHistory = model::openPlayHistory,
         )
     }
+    val downloadSummary by model.downloadManager.summary.collectAsStateWithLifecycle()
+    val downloadStatus = when {
+        downloadSummary.inProgressCount > 0 -> "下载中 ${downloadSummary.inProgressCount}"
+        downloadSummary.pausedCount > 0 -> "已暂停 ${downloadSummary.pausedCount}"
+        downloadSummary.completedCount > 0 -> "已下 ${downloadSummary.completedCount} 集"
+        else -> null
+    }
     val menu: @Composable (Modifier) -> Unit = { menuModifier ->
         MyMainMenuCard(
             themeLabel = state.themeStyle.label,
             updateState = updateState,
+            watchStats = model.watchStats,
+            onWatchStats = model::openWatchStats,
+            downloadStatus = downloadStatus,
+            onDownloads = model::openDownloadManager,
             onSettings = openSettings,
             onAbout = openAbout,
             onQuickUpdate = updateModel::checkForUpdates,
@@ -460,11 +475,14 @@ private fun BentoStatTile(
     }
 }
 
-/** Only two entries on 我的: 软件设置 and 关于软件. */
 @Composable
 private fun MyMainMenuCard(
     themeLabel: String,
     updateState: UpdateUiState,
+    watchStats: WatchStatsStore,
+    onWatchStats: () -> Unit,
+    downloadStatus: String?,
+    onDownloads: () -> Unit,
     onSettings: () -> Unit,
     onAbout: () -> Unit,
     onQuickUpdate: () -> Unit,
@@ -480,139 +498,157 @@ private fun MyMainMenuCard(
             .border(1.dp, Line, shape),
     ) {
         Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("my_settings")
-                    .clickable(onClick = onSettings)
-                    .padding(horizontal = 16.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Cream),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(AppIcons.Settings, null, Modifier.size(19.dp), tint = Ink)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("软件设置", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("外观 · 播放 · 账号 · 存储", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Text(themeLabel, color = Muted, fontSize = 12.sp, maxLines = 1)
-                Icon(AppIcons.ChevronRight, null, Modifier.size(18.dp), tint = Muted)
-            }
-
+            WatchStatsEntry(watchStats, onWatchStats)
             HorizontalDivider(
                 color = Line.copy(alpha = 0.55f),
                 modifier = Modifier.padding(start = 64.dp, end = 16.dp),
             )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("my_about")
-                    .clickable(onClick = onAbout)
-                    .padding(horizontal = 16.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            MyMainMenuRow(
+                title = "下载管理",
+                subtitle = "下载进度 · 离线视频",
+                icon = AppIcons.Download,
+                tag = "my_downloads",
+                onClick = onDownloads,
             ) {
-                Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Cream),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(AppIcons.Info, null, Modifier.size(19.dp), tint = Ink)
-                    }
-                    if (update != null) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 2.dp, y = (-2).dp)
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(Orange)
-                                .border(1.5.dp, CardSurface, CircleShape),
-                        )
-                    }
+                if (downloadStatus != null) MyMenuStatus(downloadStatus)
+            }
+            HorizontalDivider(
+                color = Line.copy(alpha = 0.55f),
+                modifier = Modifier.padding(start = 64.dp, end = 16.dp),
+            )
+            MyMainMenuRow(
+                title = "软件设置",
+                subtitle = "外观 · 播放 · 账号 · 存储",
+                icon = AppIcons.Settings,
+                tag = "my_settings",
+                onClick = onSettings,
+            ) {
+                MyMenuStatus(themeLabel)
+            }
+            HorizontalDivider(
+                color = Line.copy(alpha = 0.55f),
+                modifier = Modifier.padding(start = 64.dp, end = 16.dp),
+            )
+            val pct = updateState.downloadProgress?.let { (it.coerceIn(0f, 1f) * 100).toInt() }
+            val ready = !updateState.downloading && updateState.downloadedFile != null && update != null
+            MyMainMenuRow(
+                title = "关于软件",
+                subtitle = when {
+                    updateState.downloading -> if (pct != null) "后台下载更新中 $pct%" else "后台下载更新中…"
+                    ready -> "v${update.versionName} 已下载就绪 · 点此安装"
+                    update != null -> "发现新版本 v${update.versionName} · 版本与许可"
+                    else -> "红果独立版 v${BuildConfig.VERSION_NAME} · 检查更新"
+                },
+                icon = AppIcons.Info,
+                tag = "my_about",
+                onClick = onAbout,
+                showDot = update != null,
+            ) {
+                val badge = when {
+                    updateState.downloading -> if (pct != null) "下载 $pct%" else "下载中"
+                    ready -> "待安装"
+                    update != null -> "新版 ${update.versionName}"
+                    else -> null
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("关于软件", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    val pct = updateState.downloadProgress?.let { (it.coerceIn(0f, 1f) * 100).toInt() }
-                    Text(
-                        text = when {
-                            updateState.downloading -> if (pct != null) "后台下载更新中 $pct%" else "后台下载更新中…"
-                            updateState.downloadedFile != null && update != null -> "v${update.versionName} 已下载就绪 · 点此安装"
-                            update != null -> "发现新版本 v${update.versionName} · 版本与许可"
-                            else -> "红果独立版 v${BuildConfig.VERSION_NAME} · 检查更新"
-                        },
-                        color = Muted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (updateState.downloading) {
-                    val pct = updateState.downloadProgress?.let { (it.coerceIn(0f, 1f) * 100).toInt() }
-                    Surface(
-                        shape = CircleShape,
-                        color = SoftOrange,
-                        modifier = Modifier
-                            .testTag("my_update_badge")
-                            .clickable(onClick = onQuickUpdate),
-                    ) {
-                        Text(
-                            text = if (pct != null) "下载 $pct%" else "下载中",
-                            color = AccentInk,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
-                } else if (updateState.downloadedFile != null && update != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = StatusOkSoft,
-                        modifier = Modifier
-                            .testTag("my_update_badge")
-                            .clickable(onClick = onQuickUpdate),
-                    ) {
-                        Text(
-                            text = "待安装",
-                            color = StatusOk,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
-                } else if (update != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = SoftOrange,
-                        modifier = Modifier
-                            .testTag("my_update_badge")
-                            .clickable(onClick = onQuickUpdate),
-                    ) {
-                        Text(
-                            text = "新版 ${update.versionName}",
-                            color = AccentInk,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
+                if (badge == null) {
+                    MyMenuStatus("v${BuildConfig.VERSION_NAME}")
                 } else {
-                    Text("v${BuildConfig.VERSION_NAME}", color = Muted, fontSize = 12.sp, maxLines = 1)
+                    Surface(
+                        shape = CircleShape,
+                        color = if (ready) StatusOkSoft else SoftOrange,
+                        modifier = Modifier
+                            .testTag("my_update_badge")
+                            .clickable(onClick = onQuickUpdate),
+                    ) {
+                        Text(
+                            text = badge,
+                            color = if (ready) StatusOk else AccentInk,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
                 }
-                Icon(AppIcons.ChevronRight, null, Modifier.size(18.dp), tint = Muted)
             }
         }
+    }
+}
+
+@Composable
+private fun WatchStatsEntry(store: WatchStatsStore, onClick: () -> Unit) {
+    val today = rememberWatchToday(store)
+    val stats by store.state.collectAsStateWithLifecycle()
+    val watched = stats.millisOn(today)
+    val summary = if (watched > 0) "今日 ${formatWatchDuration(watched)}" else "今日未看"
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Keep the title readable even in a narrow landscape pane or with large text.
+        val compact = maxWidth < 302.dp * LocalDensity.current.fontScale
+        MyMainMenuRow(
+            title = "观看统计",
+            subtitle = if (compact) summary else "本机记录 · 近 16 周",
+            icon = AppIcons.CalendarMonth,
+            tag = "my_watch_stats",
+            onClick = onClick,
+        ) {
+            if (!compact) {
+                Text(summary, color = AccentInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MyMenuStatus(text: String) {
+    Text(text, color = Muted, fontSize = 12.sp, maxLines = 1)
+}
+
+@Composable
+private fun MyMainMenuRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    tag: String,
+    onClick: () -> Unit,
+    showDot: Boolean = false,
+    trailing: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(tag)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(modifier = Modifier.size(36.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Cream),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, Modifier.size(19.dp), tint = Ink)
+            }
+            if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(Orange)
+                        .border(1.5.dp, CardSurface, CircleShape),
+                )
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        trailing()
+        Icon(AppIcons.ChevronRight, null, Modifier.size(18.dp), tint = Muted)
     }
 }
 
@@ -631,7 +667,6 @@ internal fun PageHeader(title: String, backLabel: String, backTag: String, onBac
     }
 }
 
-/** 软件设置: 4 grouped destinations (外观设置 / 播放设置 / 账号设置 / 存储设置), no footer caption. */
 @Composable
 internal fun SystemSettingsScreen(
     state: HongguoUiState,
@@ -640,6 +675,7 @@ internal fun SystemSettingsScreen(
     onPlayback: () -> Unit,
     onAccount: () -> Unit,
     onStorage: () -> Unit,
+    onDownloads: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -717,6 +753,20 @@ internal fun SystemSettingsScreen(
                     tag = "settings_storage",
                     onClick = onStorage,
                 )
+                HorizontalDivider(
+                    color = Line.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(start = 68.dp, end = 16.dp),
+                )
+                SettingsHubRow(
+                    title = "下载设置",
+                    subtitle = "仅 Wi-Fi、并发数、默认画质与保存目录",
+                    pill = null,
+                    icon = AppIcons.Download,
+                    iconBg = SoftOrange,
+                    iconTint = AccentInk,
+                    tag = "settings_downloads",
+                    onClick = onDownloads,
+                )
             }
         }
     }
@@ -726,7 +776,7 @@ internal fun SystemSettingsScreen(
 private fun SettingsHubRow(
     title: String,
     subtitle: String,
-    pill: String,
+    pill: String?,
     icon: ImageVector,
     iconBg: Color,
     iconTint: Color,
@@ -755,15 +805,17 @@ private fun SettingsHubRow(
             Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text(subtitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Surface(shape = CircleShape, color = Cream) {
-            Text(
-                text = pill,
-                color = Ink,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            )
+        if (pill != null) {
+            Surface(shape = CircleShape, color = Cream) {
+                Text(
+                    text = pill,
+                    color = Ink,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            }
         }
         Icon(AppIcons.ChevronRight, null, Modifier.size(18.dp), tint = Muted)
     }
@@ -941,6 +993,17 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     checked = state.preloadNext,
                     tag = "settings_preload",
                     onChange = model::setPreloadNext,
+                )
+                HorizontalDivider(
+                    color = Line.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                SettingSwitch(
+                    title = "推荐预加载",
+                    subtitle = "提前准备下一部短剧的续播集，没看过则准备第一集",
+                    checked = state.preloadRecommend,
+                    tag = "settings_preload_recommend",
+                    onChange = model::setPreloadRecommend,
                 )
                 HorizontalDivider(
                     color = Line.copy(alpha = 0.55f),
@@ -1149,12 +1212,13 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("横屏手势设置", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = "左右两侧默认上滑播放下一集、下滑播放上一集，可分别设置。横屏播放时可点按两侧图标调节亮度和音量。",
+                        text = "设为切换剧集后，上滑播放下一集，下滑播放上一集。",
                         color = Muted,
                         fontSize = 12.sp,
                         lineHeight = 19.sp,
                     )
                 }
+                LandscapeGestureDiagram(state.playerGestures, Modifier.align(Alignment.CenterHorizontally))
                 PlaybackGestureOptionGroup(
                     title = "左侧上下滑动",
                     currentLabel = state.playerGestures.leftVertical.label,
@@ -1163,6 +1227,17 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     labelOf = { it.label },
                     tagOf = { "settings_gesture_left_${it.key}" },
                     onSelect = model::setLandscapeLeftGesture,
+                )
+                HorizontalDivider(color = Line.copy(alpha = 0.55f))
+                PlaybackGestureOptionGroup(
+                    title = "中间上下滑动",
+                    currentLabel = state.playerGestures.middleVertical.label,
+                    options = LandscapeVerticalGesture.entries,
+                    selected = state.playerGestures.middleVertical,
+                    labelOf = { it.label },
+                    tagOf = { "settings_gesture_middle_${it.key}" },
+                    onSelect = model::setLandscapeMiddleGesture,
+                    modifier = Modifier.testTag("settings_gesture_middle"),
                 )
                 HorizontalDivider(color = Line.copy(alpha = 0.55f))
                 PlaybackGestureOptionGroup(
@@ -1185,11 +1260,47 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     onSelect = model::setLandscapeHorizontalGesture,
                 )
                 Text(
-                    text = "长按画面可临时加速，松手恢复。",
+                    text = "长按画面可临时加速。长按后下滑锁定倍速，再次长按下滑解除。",
                     color = Muted,
                     fontSize = 12.sp,
                     lineHeight = 19.sp,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LandscapeGestureDiagram(settings: PlayerGestureSettings, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(16.dp)
+    val regions = listOf(
+        Triple("左侧", "left", settings.leftVertical),
+        Triple("中间", "middle", settings.middleVertical),
+        Triple("右侧", "right", settings.rightVertical),
+    )
+    Row(
+        modifier.widthIn(max = 440.dp).fillMaxWidth().heightIn(min = 112.dp).aspectRatio(2.2f)
+            .clip(shape).background(Canvas).border(1.dp, Line, shape).testTag("settings_gesture_diagram"),
+    ) {
+        regions.forEachIndexed { index, (position, tag, action) ->
+            if (index > 0) VerticalDivider(modifier = Modifier.fillMaxHeight(), color = Line)
+            val center = index == 1
+            val icon = when (action) {
+                LandscapeVerticalGesture.BRIGHTNESS -> AppIcons.Brightness
+                LandscapeVerticalGesture.SWITCH_EPISODE -> AppIcons.SwapVert
+                LandscapeVerticalGesture.VOLUME -> AppIcons.VolumeUp
+                LandscapeVerticalGesture.NONE -> AppIcons.Remove
+            }
+            Column(
+                Modifier.weight(1f).fillMaxHeight().background(if (center) SoftOrange else Canvas)
+                    .padding(horizontal = 4.dp).testTag("settings_gesture_diagram_$tag")
+                    .semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            ) {
+                Text(position, color = Muted, fontSize = 11.sp)
+                Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = if (center) AccentInk else Ink)
+                Text(action.label, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             }
         }
     }
@@ -1204,8 +1315,9 @@ private fun <T> PlaybackGestureOptionGroup(
     labelOf: (T) -> String,
     tagOf: (T) -> String,
     onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1258,6 +1370,7 @@ private fun <T> PlaybackGestureOptionGroup(
 internal fun StorageSettingsScreen(
     updateState: UpdateUiState,
     updateModel: UpdateViewModel,
+    model: HongguoViewModel,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1534,6 +1647,45 @@ internal fun StorageSettingsScreen(
                 )
             }
         }
+        val stats by model.watchStats.state.collectAsStateWithLifecycle()
+        ClearWatchStatsRow(enabled = stats.dayMillis.isNotEmpty()) { model.watchTimeTracker.clear() }
+    }
+}
+
+@Composable
+internal fun ClearWatchStatsRow(enabled: Boolean, onClear: () -> Unit) {
+    var confirming by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(18.dp)
+    Surface(
+        shape = shape, color = CardSurface,
+        modifier = Modifier.fillMaxWidth().border(1.dp, Line, shape),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().testTag("storage_clear_watch_stats")
+                .clickable(enabled = enabled, role = Role.Button) { confirming = true }
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(AppIcons.CalendarMonth, null, Modifier.size(19.dp), tint = if (enabled) AccentInk else Muted)
+            Text("清空观看统计", color = if (enabled) AccentInk else Muted,
+                fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (!enabled) Text("暂无记录", color = Muted, fontSize = 12.sp)
+        }
+    }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("清空观看统计？") },
+            text = { Text("将永久删除本机所有观看时长和热力图数据。观看历史和续播进度会保留。") },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirming = false; onClear() },
+                    modifier = Modifier.testTag("confirm_clear_watch_stats"),
+                ) { Text("确认清空") }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
+        )
     }
 }
 
@@ -1592,7 +1744,7 @@ private fun CacheItemRow(
     }
 }
 
-/** 关于软件: 品牌版本卡 + 检查更新 / 启动查新 / 更新线路 + 开源许可. */
+/** 关于软件：应用版本、更新设置和开源许可。 */
 @Composable
 internal fun AboutSoftwareScreen(
     updateState: UpdateUiState,
@@ -1737,6 +1889,19 @@ internal fun AboutSoftwareScreen(
                     checked = updateState.automaticChecksEnabled,
                     tag = "settings_auto_update",
                     onChange = updateModel::setAutomaticChecksEnabled,
+                )
+
+                HorizontalDivider(
+                    color = Line.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+
+                SettingSwitch(
+                    title = "参与 Beta 版本更新",
+                    subtitle = "开启后可检查 Beta 版更新，测试版可能不稳定",
+                    checked = updateState.betaUpdatesEnabled,
+                    tag = "settings_beta_updates",
+                    onChange = updateModel::setBetaUpdatesEnabled,
                 )
 
                 HorizontalDivider(

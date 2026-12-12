@@ -2,6 +2,8 @@ package com.hongguo.android
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,6 +24,26 @@ import org.junit.runner.RunWith
 class MyPageFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun watchStatsOpensFromMyMenuAndReturnsWithoutChangingHistory() {
+        compose.onNodeWithTag("nav_mine").performClick()
+        val model = compose.runOnIdle { ViewModelProvider(compose.activity)[HongguoViewModel::class.java] }
+        val history = model.state.value.history
+        val entry = compose.onNodeWithTag("my_watch_stats")
+        entry.performScrollTo().assertTextContains("观看统计").performClick()
+        compose.onNodeWithTag("watch_stats_screen").assertExists()
+        compose.onNodeWithTag("nav_mine").assertDoesNotExist()
+        compose.onNodeWithTag("watch_stats_back").performClick()
+        compose.onNodeWithTag("my_screen").assertExists()
+        entry.performScrollTo().performClick()
+        compose.onNodeWithTag("my_watch_heatmap").assertExists()
+        pressBack()
+        compose.waitUntil(5_000) { model.state.value.tab == AppTab.MINE }
+        assertEquals(history, model.state.value.history)
+        compose.onNodeWithTag("my_settings").performScrollTo().performClick()
+        compose.onNodeWithTag("settings_storage").performScrollTo().performClick()
+        compose.onNodeWithTag("storage_clear_watch_stats").performScrollTo().assertExists()
+    }
+
     @Test fun myPageOwnsHistoryUpdatesAndPersistentSettings() {
         lateinit var model: HongguoViewModel
         lateinit var updater: UpdateViewModel
@@ -31,7 +53,11 @@ class MyPageFlowTest {
         }
         val originalAutoplay = model.state.value.autoPlayNext
         val originalPreload = model.state.value.preloadNext
+        val originalRecommend = model.state.value.preloadRecommend
         val originalAutomatic = updater.state.value.automaticChecksEnabled
+        val app = compose.activity.application
+        val updatePreferences = app.getSharedPreferences("app_updates", 0)
+        val originalBeta = updatePreferences.all["beta_updates"] as? Boolean
         try {
             compose.onNodeWithTag("update_check").assertDoesNotExist()
             compose.onNodeWithTag("nav_history").assertDoesNotExist()
@@ -63,16 +89,20 @@ class MyPageFlowTest {
             compose.onNodeWithTag("settings_playback").performScrollTo().performClick()
             compose.onNodeWithTag("settings_autoplay").performScrollTo().performClick()
             compose.onNodeWithTag("settings_preload").performScrollTo().performClick()
+            assertEquals(originalRecommend, model.state.value.preloadRecommend)
+            compose.onNodeWithTag("settings_preload_recommend").performScrollTo().performClick()
             compose.onNodeWithTag("playback_back").performScrollTo().performClick()
             compose.onNodeWithTag("settings_back").performScrollTo().performClick()
             compose.onNodeWithTag("my_about").performScrollTo().performClick()
             compose.onNodeWithTag("settings_auto_update").performScrollTo().performClick()
+            val betaSwitch = compose.onNodeWithTag("settings_beta_updates").performScrollTo()
+            if (originalBeta == true) betaSwitch.assertIsOn().performClick()
+            betaSwitch.assertIsOff().performClick().assertIsOn()
             assertEquals(!originalAutoplay, model.state.value.autoPlayNext)
             assertEquals(!originalPreload, model.state.value.preloadNext)
             assertEquals(!originalAutomatic, updater.state.value.automaticChecksEnabled)
-            val app = compose.activity.application
             assertTrue(app.getSharedPreferences("hongguo_local", 0).edit().commit())
-            assertTrue(app.getSharedPreferences("app_updates", 0).edit().commit())
+            assertTrue(updatePreferences.edit().commit())
             val store = ViewModelStore()
             try {
                 compose.runOnIdle {
@@ -81,7 +111,9 @@ class MyPageFlowTest {
                     val freshUpdater = ViewModelProvider(store, factory)[UpdateViewModel::class.java]
                     assertEquals(!originalAutoplay, fresh.state.value.autoPlayNext)
                     assertEquals(!originalPreload, fresh.state.value.preloadNext)
+                    assertEquals(!originalRecommend, fresh.state.value.preloadRecommend)
                     assertEquals(!originalAutomatic, freshUpdater.state.value.automaticChecksEnabled)
+                    assertTrue(freshUpdater.state.value.betaUpdatesEnabled)
                 }
             } finally { compose.runOnIdle { store.clear() } }
             compose.onNodeWithTag("update_check").performScrollTo().performClick()
@@ -91,8 +123,11 @@ class MyPageFlowTest {
             compose.runOnIdle {
                 updater.dismiss()
                 updater.setAutomaticChecksEnabled(originalAutomatic)
+                updater.setBetaUpdatesEnabled(originalBeta == true)
+                if (originalBeta == null) updatePreferences.edit().remove("beta_updates").apply()
                 model.setAutoPlayNext(originalAutoplay)
                 model.setPreloadNext(originalPreload)
+                model.setPreloadRecommend(originalRecommend)
             }
         }
     }
@@ -101,6 +136,22 @@ class MyPageFlowTest {
 @RunWith(AndroidJUnit4::class)
 class MyPageShortcutsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun clearWatchStatsRequiresConfirmationAndCanBeCancelled() {
+        var clears = 0
+        compose.setContent {
+            HongguoTheme(applyToWindow = false) {
+                ClearWatchStatsRow(enabled = true) { clears++ }
+            }
+        }
+        val clear = compose.onNodeWithTag("storage_clear_watch_stats")
+        clear.performClick()
+        compose.onNodeWithText("取消").performClick()
+        assertEquals(0, clears)
+        clear.performClick()
+        compose.onNodeWithTag("confirm_clear_watch_stats").performClick()
+        assertEquals(1, clears)
+    }
 
     @Test fun unifiedHistoryShowsCompletedEpisodesAndDismissesClearWhenOwnerChanges() {
         val card = DramaCard("800", "重逢", "", 6, "")

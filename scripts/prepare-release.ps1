@@ -22,7 +22,9 @@ try {
     }
     $code = [long]$Matches[1]
     $version = $Matches[2]
-    if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Only a regular release version can be published.' }
+    if ($version -cnotmatch '^\d+\.\d+\.\d+(\.\d+)?(-beta\.[1-9][0-9]*)?$') {
+        throw 'Use a numeric release version or add a suffix such as -beta.1.'
+    }
     if ($badging -notmatch "sdkVersion:'(\d+)'") { throw 'Missing minSdk.' }
     $minimum = [int]$Matches[1]
     $signature = (& $apksigner verify --print-certs $apkPath) -join "`n"
@@ -51,7 +53,7 @@ try {
         sha256 = (Get-FileHash -LiteralPath (Join-Path $output $apkName) -Algorithm SHA256).Hash.ToLowerInvariant()
         sizeBytes = (Get-Item -LiteralPath (Join-Path $output $apkName)).Length
         minSdk = $minimum
-        notes = "### 新增`n- 新增横屏播放页的亮度和音量按钮，支持点击按钮打开滑条进行调节。`n- 在「即将上线」新增「官方预约榜」，支持免登录查看待上线剧集和预计上线时间，并可切回「我的预约」。`n`n### 优化`n- 优化横屏播放默认手势，在画面任一侧上滑切下一集、下滑切上一集。`n- 统一列表封面为 7:10，裁切填充不同尺寸的海报，消除列表封面留白。`n- 扩充上新日历，支持查看漫剧和 AI 剧近 7 天上新。`n`n### 修复`n- 修复页面切换重影，前进和返回改用不透明的滑动过渡。`n- 修复短剧播放页从「更多」打开「弹幕设置」时闪退的问题。`n- 修复开启「竖屏默认隐藏状态栏」后，进入播放页或关闭「更多」面板时顶部状态栏仍显示的问题。"
+        notes = "### 新增`n- 「沉浸暗场」首页支持自动连播。开启「自动连播下一集」后，试播结束会进入播放器接着看，末集不循环。`n- 三套首页主题均支持「推荐预加载」，可提前准备下一部短剧的续播集或首集，支持在播放设置中单独关闭。`n- 播放中长按画面后下滑可锁定倍速，再次长按下滑即可解除。同一部剧暂停或切集时保留锁定。`n- 横竖屏拖动底部进度条时，画面实时更新，松手后保持原来的播放或暂停状态。`n- 超过 30 集的短剧在选集面板中每 30 集分段，点击区间即可快速定位。`n`n### 优化`n- 首页按观看记录续播，评论跟随当前集。进入正片时复用播放缓冲，回滑时恢复画面和进度。`n- 手动切集时保留上一帧，直到新一集画面出现。等待时仅显示加载图标。`n- 横屏按住亮度或音量按钮即可上下滑动调节，并查看百分比。`n- 统一「我的」中下载管理、软件设置和关于软件的入口样式与进出动画。`n- 优化手机启动背景、账号恢复、首页分页和视频缓存回收，减少启动白闪和重复加载。`n`n### 修复`n- 修复竖屏上下滑动切集时误触快进或快退的问题。长按画面后左右滑动，松手即可跳转。`n- 修复从横屏详情返回竖屏后，部分区域无法上下滑动切集的问题。`n- 修复竖屏搜索联想词被挤出可见区域的问题，从详情返回时保留搜索结果的滚动位置。"
         publishedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
     $utf8 = New-Object System.Text.UTF8Encoding($false)
