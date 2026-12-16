@@ -25,12 +25,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -49,6 +47,8 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -70,10 +70,27 @@ import kotlin.math.roundToInt
  * inconsistently on Android 15+/ColorOS AIDL audio HALs).
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun createVideoPlayer(context: Context, loadControl: DefaultLoadControl): ExoPlayer {
+internal fun createVideoPlayer(
+    context: Context,
+    loadControl: DefaultLoadControl,
+    audioTrackProvider: DefaultAudioSink.AudioTrackProvider = DefaultAudioSink.AudioTrackProvider.DEFAULT,
+): ExoPlayer {
     val app = context.applicationContext
-    // Media3's default PCM output lets Sonic adjust playback speed while preserving pitch.
-    val renderers = DefaultRenderersFactory(app).setEnableDecoderFallback(true)
+    // Keep Media3's PCM conversion and Sonic speed control. Each sink owns its gain history,
+    // including when the same player moves from a preview to the episode screen.
+    val renderers = object : DefaultRenderersFactory(app) {
+        override fun buildAudioSink(
+            context: Context,
+            enableFloatOutput: Boolean,
+            enableAudioTrackPlaybackParams: Boolean,
+        ): AudioSink = episodeAudioSink(
+            DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(PlaybackLoudnessProcessor())),
+            audioTrackProvider,
+        )
+    }.setEnableDecoderFallback(true)
     val audioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -148,9 +165,13 @@ internal class ImmersivePlaybackHandoff {
         private set
     private var surfaceCardId: String? by mutableStateOf(null)
     private var hostedView: WeakReference<PlayerView>? = null
-    var hostBoundsInWindow by mutableStateOf(Rect.Zero)
+    var hostBoundsInRoot by mutableStateOf(Rect.Zero)
         internal set
     var surfaceViewport: Rect? by mutableStateOf(null)
+        private set
+    var surfaceAspectMode by mutableStateOf(PlayerAspectMode.FIT)
+        private set
+    var feedOffsetY by mutableStateOf<(() -> Int)?>(null)
         private set
 
     fun isSurfaceRoute(cardId: String): Boolean = route?.cardId == cardId
@@ -171,7 +192,9 @@ internal class ImmersivePlaybackHandoff {
 
     fun attachSurface(player: ExoPlayer, cardId: String) {
         if (surfacePlayer === player) return
+        feedOffsetY = null
         surfaceViewport = null
+        surfaceAspectMode = PlayerAspectMode.FIT
         surfaceHasFrame = false
         surfacePlayer = player
         surfaceCardId = cardId
@@ -181,15 +204,29 @@ internal class ImmersivePlaybackHandoff {
         if (surfacePlayer === player) surfaceHasFrame = true
     }
 
-    fun updateSurfaceViewport(player: ExoPlayer, bounds: Rect?) {
-        if (surfacePlayer === player) surfaceViewport = bounds
+    /** Read the scroll position during placement, without resizing the video or recomposing on each frame. */
+    fun followFeedPage(player: ExoPlayer, viewport: Rect, aspectMode: PlayerAspectMode, offsetY: () -> Int): () -> Unit {
+        if (surfacePlayer !== player) return {}
+        updateSurfaceViewport(player, viewport, aspectMode)
+        feedOffsetY = offsetY
+        return { if (feedOffsetY === offsetY) feedOffsetY = null }
+    }
+
+    // The feed, comments and episode screen each supply their own framing for the same PlayerView.
+    fun updateSurfaceViewport(player: ExoPlayer, bounds: Rect?, aspectMode: PlayerAspectMode = PlayerAspectMode.FIT) {
+        if (surfacePlayer !== player) return
+        feedOffsetY = null
+        surfaceViewport = bounds
+        surfaceAspectMode = aspectMode
     }
 
     fun detachSurface(player: ExoPlayer) {
         if (surfacePlayer !== player) return
         surfacePlayer = null
         surfaceCardId = null
+        feedOffsetY = null
         surfaceViewport = null
+        surfaceAspectMode = PlayerAspectMode.FIT
         surfaceHasFrame = false
     }
 
@@ -921,7 +958,6 @@ internal val LocalImmersiveSurfaceHosted = staticCompositionLocalOf { false }
 internal fun ImmersiveVideoHost(handoff: ImmersivePlaybackHandoff, content: @Composable () -> Unit) {
     val player = handoff.surfacePlayer
     var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
-    var origin by remember { mutableStateOf(Offset.Zero) }
     val density = LocalDensity.current
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -931,20 +967,24 @@ internal fun ImmersiveVideoHost(handoff: ImmersivePlaybackHandoff, content: @Com
         onDispose { player?.removeListener(listener) }
     }
     Box(Modifier.fillMaxSize().clipToBounds().onGloballyPositioned {
-        origin = it.positionInRoot()
-        handoff.hostBoundsInWindow = Rect(it.positionInWindow(), it.size.toSize())
+        handoff.hostBoundsInRoot = Rect(it.positionInRoot(), it.size.toSize())
     },
         contentAlignment = Alignment.TopStart) {
         val viewport = handoff.surfaceViewport
-        val placement = if (viewport == null) Modifier.fillMaxSize() else with(density) {
-            Modifier.offset {
-                IntOffset((viewport.left - origin.x).roundToInt(), (viewport.top - origin.y).roundToInt())
-            }.requiredSize(viewport.width.toDp(), viewport.height.toDp())
+        val size = if (viewport == null) Modifier.fillMaxSize() else with(density) {
+            Modifier.requiredSize(viewport.width.toDp(), viewport.height.toDp())
         }
+        val placement = Modifier.offset {
+            val dy = handoff.feedOffsetY?.invoke() ?: 0
+            if (viewport == null) IntOffset(0, dy) else {
+                val origin = viewport.topLeft - handoff.hostBoundsInRoot.topLeft
+                IntOffset(origin.x.roundToInt(), origin.y.roundToInt() + dy)
+            }
+        }.then(size)
         Box(Modifier.fillMaxSize().background(Color.Black))
         if (player != null) {
             VideoSurface(VideoPlaybackUi(player = player, isPlaying = playing), placement, keepContentOnReset = true,
-                handoff = handoff)
+                handoff = handoff, aspectMode = handoff.surfaceAspectMode)
         }
         CompositionLocalProvider(LocalImmersiveSurfaceHosted provides true, content = content)
     }
@@ -953,16 +993,19 @@ internal fun ImmersiveVideoHost(handoff: ImmersivePlaybackHandoff, content: @Com
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifier, keepContentOnReset: Boolean = false,
-                          handoff: ImmersivePlaybackHandoff? = null) {
+                          handoff: ImmersivePlaybackHandoff? = null, aspectMode: PlayerAspectMode = PlayerAspectMode.FIT) {
     AndroidView(factory = { context ->
         PlayerView(context).apply {
             useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             setKeepContentOnPlayerReset(keepContentOnReset)
             player = playback.player
         }
     }, update = { view ->
+        view.resizeMode = when (aspectMode) {
+            PlayerAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            PlayerAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        }
         view.setKeepContentOnPlayerReset(keepContentOnReset)
         if (view.player !== playback.player) view.player = playback.player
         handoff?.bindSurfaceView(view)
