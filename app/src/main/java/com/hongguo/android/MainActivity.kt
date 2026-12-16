@@ -307,9 +307,9 @@ class MainActivity : ComponentActivity() {
                                     AppThemeStyle.GAZETTE -> GazetteHome(state, model)
                                 }
                                 AppTab.CATEGORY -> when (layout) {
-                                    AppThemeStyle.IMMERSIVE -> ImmersiveTheater(state, model)
-                                    AppThemeStyle.CARDS -> CardsDiscover(state, model)
-                                    AppThemeStyle.WARM -> CategoryScreen(state, model)
+                                    // 上游把发现页收拢到 DiscoverScreen（含栏目切换与筛选）；场刊/小报仍用自己的版面。
+                                    AppThemeStyle.IMMERSIVE, AppThemeStyle.CARDS, AppThemeStyle.WARM ->
+                                        DiscoverScreen(state, model, layout)
                                     AppThemeStyle.PLAYBILL -> PlaybillTheater(state, model)
                                     AppThemeStyle.GAZETTE -> GazetteTheater(state, model)
                                 }
