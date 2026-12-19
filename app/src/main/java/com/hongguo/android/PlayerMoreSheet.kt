@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -101,6 +104,7 @@ internal fun PlayerMoreContent(
     modifier: Modifier = Modifier,
     downloadedCount: Int = 0,
     onOpenDownload: (() -> Unit)? = null,
+    onCast: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -127,6 +131,7 @@ internal fun PlayerMoreContent(
                 onCleanScreen = onCleanScreen,
                 downloadedCount = downloadedCount,
                 onOpenDownload = onOpenDownload,
+                onCast = onCast,
                 onDismiss = onDismiss,
             )
             PlayerMoreSubview.TIMER -> MoreTimerView(
@@ -177,6 +182,7 @@ private fun MoreMainView(
     onCleanScreen: () -> Unit,
     downloadedCount: Int,
     onOpenDownload: (() -> Unit)?,
+    onCast: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     val summary = buildString {
@@ -213,9 +219,8 @@ private fun MoreMainView(
         }
     }
 
-    // 3x2 Control-Center rounded pill grid
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val timer: @Composable RowScope.() -> Unit = {
             MoreActionTile(
                 icon = AppIcons.Bedtime,
                 label = state.sleepTimer.badgeText ?: "定时关闭",
@@ -224,6 +229,8 @@ private fun MoreMainView(
                 modifier = Modifier.weight(1f),
                 onClick = onOpenTimer,
             )
+        }
+        val playback: @Composable RowScope.() -> Unit = {
             MoreActionTile(
                 icon = AppIcons.Headphones,
                 label = if (state.backgroundPlayback) "后台已开" else "后台播放",
@@ -242,7 +249,7 @@ private fun MoreMainView(
                 onClick = { onDismiss(); onEnterPiP() },
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val danmaku: @Composable RowScope.() -> Unit = {
             MoreActionTile(
                 icon = AppIcons.Subtitles,
                 label = "弹幕设置",
@@ -252,6 +259,8 @@ private fun MoreMainView(
                 modifier = Modifier.weight(1f),
                 onClick = onOpenDanmaku,
             )
+        }
+        val immersive: @Composable RowScope.() -> Unit = {
             MoreActionTile(
                 icon = AppIcons.OpenInFull,
                 label = if (isPortrait) (if (portraitImmersive) "退出沉浸" else "竖屏沉浸") else "清屏播放",
@@ -260,6 +269,8 @@ private fun MoreMainView(
                 modifier = Modifier.weight(1f),
                 onClick = { onDismiss(); onCleanScreen() },
             )
+        }
+        val autoNext: @Composable RowScope.() -> Unit = {
             MoreActionTile(
                 icon = AppIcons.Repeat,
                 label = if (state.autoPlayNext) "自动连播" else "连播已关",
@@ -269,7 +280,50 @@ private fun MoreMainView(
                 onClick = onToggleAutoPlayNext,
             )
         }
-        if (onOpenDownload != null && !state.offlinePlayback) {
+
+        if (isPortrait) {
+            // 投屏支持本地剧集。离线时，沉浸入口补上弹幕设置的位置。
+            MoreActionRow {
+                if (onCast != null) MoreActionTile(
+                    icon = CastIcon,
+                    iconSize = 14.dp,
+                    label = "电视投屏",
+                    active = false,
+                    tag = "player_cast",
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "电视投屏" },
+                    onClick = onCast,
+                )
+                if (state.offlinePlayback) immersive() else danmaku()
+                timer()
+            }
+            if (!state.offlinePlayback) MoreQualityCard(state.playbackQuality, onSelectQuality)
+            MoreActionRow {
+                playback()
+                autoNext()
+            }
+            if (!state.offlinePlayback) MoreActionRow {
+                immersive()
+                if (onOpenDownload != null) MoreActionTile(
+                    icon = AppIcons.Download,
+                    label = if (downloadedCount > 0) "离线缓存剧集 · 已缓存 $downloadedCount 集" else "离线缓存剧集",
+                    active = false,
+                    tag = "player_more_download",
+                    modifier = Modifier.weight(2f),
+                    onClick = { onDismiss(); onOpenDownload() },
+                )
+            }
+        } else {
+            MoreActionRow {
+                timer()
+                playback()
+            }
+            MoreActionRow {
+                danmaku()
+                immersive()
+                autoNext()
+            }
+        }
+        if (!isPortrait && onOpenDownload != null && !state.offlinePlayback) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -301,57 +355,19 @@ private fun MoreMainView(
         }
     }
 
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MoreSheetCardBg)
-            .border(1.dp, MoreSheetBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text("画面比例", color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        Row(Modifier.weight(1f).moreSegmentTrack(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            PlayerAspectMode.entries.forEach { mode ->
-                MoreSegmentItem(
-                    text = mode.label,
-                    selected = state.playerAspectMode == mode,
-                    tag = "player_aspect_${mode.key}",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSelectAspectMode(mode) },
-                )
-            }
+    MoreSegmentCard("画面比例", state.playerAspectMode.hint) {
+        PlayerAspectMode.entries.forEach { mode ->
+            MoreSegmentItem(
+                text = mode.label,
+                selected = state.playerAspectMode == mode,
+                tag = "player_aspect_${mode.key}",
+                modifier = Modifier.weight(1f),
+                onClick = { onSelectAspectMode(mode) },
+            )
         }
     }
 
-    // Quality grouped card
-    if (!state.offlinePlayback) Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MoreSheetCardBg)
-            .border(1.dp, MoreSheetBorder, RoundedCornerShape(16.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("清晰度", color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Text(moreQualityHint(state.playbackQuality), color = Color.White.copy(alpha = 0.50f), fontSize = 11.sp)
-        }
-        Row(Modifier.fillMaxWidth().moreSegmentTrack(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            MoreQualityOrder.forEach { quality ->
-                val selected = state.playbackQuality == quality
-                MoreSegmentItem(
-                    text = moreQualityShortLabel(quality),
-                    selected = selected,
-                    tag = "player_more_quality_${quality.ifEmpty { "auto" }}",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSelectQuality(quality) },
-                )
-            }
-        }
-    }
+    if (!isPortrait && !state.offlinePlayback) MoreQualityCard(state.playbackQuality, onSelectQuality)
 
     Column(
         Modifier
@@ -374,12 +390,54 @@ private fun MoreMainView(
 }
 
 @Composable
+private fun MoreQualityCard(currentQuality: String, onSelectQuality: (String) -> Unit) {
+    MoreSegmentCard("清晰度", moreQualityHint(currentQuality)) {
+        MoreQualityOrder.forEach { quality ->
+            val selected = currentQuality == quality
+            MoreSegmentItem(
+                text = moreQualityShortLabel(quality),
+                selected = selected,
+                tag = "player_more_quality_${quality.ifEmpty { "auto" }}",
+                modifier = Modifier.weight(1f),
+                onClick = { onSelectQuality(quality) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MoreSegmentCard(title: String, hint: String, options: @Composable RowScope.() -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MoreSheetCardBg)
+            .border(1.dp, MoreSheetBorder, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(hint, modifier = Modifier.weight(1f).padding(start = 8.dp), textAlign = TextAlign.End,
+                color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
+        }
+        Row(Modifier.fillMaxWidth().moreSegmentTrack(), horizontalArrangement = Arrangement.spacedBy(4.dp), content = options)
+    }
+}
+
+@Composable
+private fun MoreActionRow(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
+}
+
+@Composable
 private fun MoreActionTile(
     icon: ImageVector,
     label: String,
     active: Boolean,
     tag: String,
     modifier: Modifier = Modifier,
+    iconSize: Dp = 16.dp,
     enabled: Boolean = true,
     showDot: Boolean = false,
     onClick: () -> Unit,
@@ -403,7 +461,7 @@ private fun MoreActionTile(
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(iconSize))
             Text(label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (showDot) {
@@ -437,7 +495,7 @@ private fun MoreSegmentItem(
     val shape = RoundedCornerShape(9.dp)
     Box(
         modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .clip(shape)
             .then(
                 if (selected) Modifier.background(Brush.linearGradient(listOf(MoreSheetAccent, MoreSheetAccentDeep)))
@@ -452,7 +510,8 @@ private fun MoreSegmentItem(
             color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
         )
     }
 }

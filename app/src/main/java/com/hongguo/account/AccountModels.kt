@@ -14,6 +14,9 @@ enum class PhoneStep { IDLE, CODE_SENT }
 /** A transient, credential-free result of an explicit reservation action. */
 data class ReservationResult(val seriesId: String, val title: String, val message: String)
 
+/** A single failed cancellation. Only the currently displayed instance can be acted on. */
+class FavoriteRemovalIssue(val seriesId: String, val title: String, val message: String)
+
 /** Presentation state never contains a cookie, verification code or device credential. */
 data class AccountState(
     val profile: CloudProfile? = null,
@@ -46,17 +49,30 @@ data class AccountState(
     val selectedSection: AccountSection = AccountSection.FAVORITES,
     val favoriteUncertainIds: Set<String> = emptySet(),
     val favoriteBusyIds: Set<String> = emptySet(),
+    val favoriteRemovalIssue: FavoriteRemovalIssue? = null,
+    val hiddenFavoriteIds: Set<String> = emptySet(),
     val reservationBusyIds: Set<String> = emptySet(),
     val reservationResult: ReservationResult? = null,
+    /** Only populated for the combined reservation shelf, never persisted in the account cache. */
+    val localReservationIds: Map<String, String> = emptyMap(),
+    val localReservationAliases: Map<String, String> = emptyMap(),
+    val cloudReservationCards: Map<String, DramaCard> = emptyMap(),
     val pendingProgressCount: Int = 0,
     val lastSyncAt: Long = 0,
     /** Session is stopped in memory, but the private credential file still needs explicit cleanup. */
     val localClearFailed: Boolean = false,
+    /** The encrypted snapshot is still on disk. Retry reading it before any new login. */
+    val localReadFailed: Boolean = false,
+    /** A transport failure permits retry on a new network. A business refusal does not. */
+    val waitingForNetwork: Boolean = false,
+    /** Keep confirmed expiry visible after a transient message has been dismissed. */
+    val sessionExpired: Boolean = false,
     /** Fixed local stage/status and field names only; never cookies, tokens or raw responses. */
     val loginDiagnostic: String? = null,
 ) {
     internal fun reservationCard(seriesId: String): DramaCard? = reservations.firstOrNull {
-        it.card.id.removePrefix("reservation:") == seriesId || reservationItemIds[it.card.id] == seriesId
+        it.card.id.removePrefix("reservation:") == seriesId || reservationItemIds[it.card.id] == seriesId ||
+            localReservationIds[it.card.id] == seriesId || localReservationAliases[seriesId] == it.card.id
     }?.card
 }
 
@@ -72,6 +88,7 @@ internal data class AccountCache(
     val reservationReleaseTexts: Map<String, String> = emptyMap(),
     val pending: Map<String, PendingProgress> = emptyMap(),
     val favoriteAttempts: Map<String, FavoriteAttempt> = emptyMap(),
+    val hiddenFavoriteIds: Set<String> = emptySet(),
     val syncEnabled: Boolean = false,
     val lastSyncAt: Long = 0,
 )

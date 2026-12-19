@@ -43,8 +43,8 @@ import androidx.core.graphics.drawable.toDrawable
 /** User-selectable interface styles. The key is what is persisted, so never rename an existing key. */
 enum class AppThemeStyle(val key: String, val label: String, val summary: String) {
     WARM("warm", "暖白精修", "温暖留白的经典布局：推荐位、继续观看横滑和三列封面，适合日常找剧。"),
-    IMMERSIVE("immersive", "沉浸暗场", "竖屏沉浸布局：首页上下滑动刷剧，剧场看榜单，追剧页接着看。"),
-    CARDS("cards", "内容卡片", "卡片式布局：频道切换、热度榜和双列瀑布流，信息更紧凑。"),
+    IMMERSIVE("immersive", "沉浸暗场", "竖屏沉浸布局：首页上下滑动刷剧，发现看榜单，片单页接着看。"),
+    CARDS("cards", "内容卡片", "切换真人剧、漫剧和推荐频道，用双列卡片浏览剧集。"),
     PLAYBILL("playbill", "红果场刊", "纸面场刊布局：报头、今晚首演和编号剧目目录，像一份每晚更新的场刊。"),
     GAZETTE("gazette", "红果小报", "新闻纸版面：双栏头条、新剧速递和黑底剧目榜，像一份每天出版的剧报。");
 

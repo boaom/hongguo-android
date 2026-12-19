@@ -33,6 +33,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.hongguo.account.AccountSection
 import com.hongguo.account.AccountSessionStatus
+import com.hongguo.android.cast.CastMediaServer
+import com.hongguo.android.cast.CastTransport
+import com.hongguo.android.cast.DlnaClient
+import com.hongguo.android.cast.DlnaDevice
 import com.hongguo.android.comments.EpisodeComment
 import com.hongguo.android.comments.EpisodeCommentPage
 import com.hongguo.android.comments.SeriesReviewApi
@@ -79,8 +83,11 @@ internal enum class EpisodeWatchState {
 enum class AppTab {
     HOME, CATEGORY, SEARCH, FAVORITES, MINE, HISTORY, ACCOUNT, SETTINGS, THEME_STYLE,
     PLAYBACK_SETTINGS, ACCOUNT_SETTINGS, STORAGE_SETTINGS, ABOUT, RANK, PLAY_HISTORY, LOCAL_FAVORITES,
-    NEW_DRAMA_CALENDAR, DOWNLOADS, DOWNLOAD_SETTINGS, WATCH_STATS, OVERVIEW, FOLLOWING,
+    NEW_DRAMA_CALENDAR, DOWNLOADS, DOWNLOAD_SETTINGS, WATCH_STATS, OVERVIEW, FOLLOWING, RESERVATIONS,
 }
+
+internal val AppTab.isMyLibrary: Boolean
+    get() = this == AppTab.PLAY_HISTORY || this == AppTab.LOCAL_FAVORITES || this == AppTab.RESERVATIONS
 
 data class FeedState(
     val items: List<DramaCard> = emptyList(),
@@ -173,6 +180,7 @@ data class HongguoUiState(
     val autoPictureInPicture: Boolean = false,
     val backgroundPlayback: Boolean = false,
     val portraitHideStatusBar: Boolean = false,
+    val portraitVideoBackdrop: Boolean = false,
     val sleepTimer: SleepTimerUiState = SleepTimerUiState(),
     val sleepTimerPauseToken: Int = 0,
     val playerNotice: String? = null,
@@ -207,7 +215,9 @@ data class HongguoUiState(
 internal fun HongguoUiState.libraryResumeFor(cardId: String): LibraryEntry? =
     history.firstOrNull { it.card.id == cardId } ?: favorites.firstOrNull { it.card.id == cardId }
 
-class HongguoViewModel(application: Application) : AndroidViewModel(application) {
+class HongguoViewModel internal constructor(application: Application, castTransport: CastTransport?) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, null)
+
     private val repository = DramaRepository()
     internal val immersivePlayback = ImmersivePlaybackHandoff()
     internal val recentFeedPreviews = RecentFeedPreviews()
@@ -228,6 +238,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         autoPictureInPicture = preferences.getBoolean("auto_picture_in_picture", false),
         backgroundPlayback = preferences.getBoolean("background_playback", false),
         portraitHideStatusBar = preferences.getBoolean("portrait_hide_status_bar", false),
+        portraitVideoBackdrop = preferences.getBoolean("portrait_video_backdrop", false),
         sleepTimer = SleepTimerUiState(
             finishCurrentEpisodeAfterCountdown = preferences.getBoolean("sleep_timer_finish_episode", true),
         ),
@@ -261,6 +272,20 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         themeOnboardingPending = !preferences.getBoolean(ThemePreferences.ONBOARDING_DONE, false) ||
             preferences.getInt(ThemePreferences.ONBOARDING_VERSION, 1) < ThemePreferences.CURRENT_ONBOARDING_VERSION))
     val state = mutableState.asStateFlow()
+    private var castWatch: WatchTimeTracker.Session? = null
+    private val castOwner = lazy {
+        CastController(viewModelScope, castTransport ?: DlnaClient(application),
+            open = { video, device -> CastMediaServer.open(application, video, device.localAddress, device.address) },
+            onProgress = ::recordTvPosition,
+            onEnded = { video, duration ->
+                stopCastClock()
+                onPlaybackEnded(video.episodeId, video.requestId, duration)
+            },
+            onReturn = ::returnToPhone,
+        )
+    }
+    internal val cast by castOwner
+    private val casting get() = castOwner.isInitialized() && cast.active
     private val follows = FollowingController(viewModelScope, mutableState, FollowingStore(application), repository) {
         accounts.state.value.profile?.id
     }
@@ -280,13 +305,17 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private var homeJob: Job? = null
     private var lastViewedHomeCardId: String? = null
     private var guessPager: GuessFeedPager? = null
-    private val recommendationHistory = RecommendationHistory(application.filesDir.resolve("recommendations"))
     private val homeCache = HomeFeedCache(application.filesDir.resolve("home-cache"))
     private var cachePainted = false
     /** Which (feed, owner) the cards currently in [HongguoUiState.home] belong to. */
     private var homeShownFor: Pair<HomeFeed, String?>? = null
+    private val historyDirectory = application.filesDir.resolve("recommendations")
+    private val recommendationHistory = RecommendationHistory(historyDirectory)
+    private val channelPager = HomeChannelPager(historyDirectory, accounts::recommendations, repository::discover)
+    private var channelOwner: String? = null
     private val loadedRecommendationOwners = mutableSetOf<String>()
     private var relatedJob: Job? = null
+    private var seasonJob: Job? = null
     private var categoryJob: Job? = null
     private var filtersJob: Job? = null
     private var pendingLibrary: LibraryEntry? = null
@@ -312,7 +341,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private var lastRenderedRequest: Long? = null
     private data class AccountLibrary(
         val owner: String?, val history: List<LibraryEntry>, val favorites: List<LibraryEntry>,
-        val historyError: String?, val favoritesError: String?,
+        val historyError: String?, val favoritesError: String?, val hiddenFavoriteIds: Set<String>,
     )
     private var lastLibraryRefreshOwner: String? = null
     private var lastLibraryRefreshAt = 0L
@@ -443,6 +472,11 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         mutableState.update { it.copy(accountPageVisit = it.accountPageVisit + 1) }
         selectTab(AppTab.ACCOUNT)
     }
+    fun openReservations() {
+        if (state.value.playerOpen) closePlayer()
+        if (state.value.selectedCard != null) closeDetail()
+        selectTab(AppTab.RESERVATIONS)
+    }
     /** 播放历史 is a page of where it was opened from, so back returns there; it is not the 追剧 tab. */
     fun openPlayHistory() = selectTab(AppTab.PLAY_HISTORY)
     fun openWatchStats() = selectTab(AppTab.WATCH_STATS)
@@ -506,15 +540,18 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val personal = owner?.let { withContext(Dispatchers.IO) { library.forHistoryOwner(it) }.state } ?: flowOf(null)
                 val accountLibrary = accounts.state.map {
-                    AccountLibrary(it.profile?.id, it.history, it.favorites, it.historyError, it.favoritesError)
+                    AccountLibrary(it.profile?.id, it.history, it.favorites, it.historyError, it.favoritesError, it.hiddenFavoriteIds)
                 }.distinctUntilChanged()
                 combine(library.state, personal, accountLibrary) { device, scoped, account ->
                     Triple(device, scoped, account)
                 }.collectLatest { (device, scoped, account) ->
                     if (account.owner == owner && accounts.state.value.profile?.id == owner) {
+                        // An overlapping guest copy must not bring back a hidden title for this account.
+                        val localFavorites = if (account.hiddenFavoriteIds.isEmpty()) device.favorites
+                            else device.favorites.filterNot { it.card.id in account.hiddenFavoriteIds }
                         val (history, chaseFavorites) = withContext(Dispatchers.Default) {
                             LibraryCodec.mergedHistory(device, scoped, account.history) to
-                                LibraryCodec.mergedFavorites(device.favorites, if (owner == null) emptyList() else account.favorites)
+                                LibraryCodec.mergedFavorites(localFavorites, if (owner == null) emptyList() else account.favorites)
                         }
                         if (accounts.state.value.profile?.id == owner) {
                             mutableState.update {
@@ -524,7 +561,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                                         (entry.episodeId == closing.episodeId && entry.positionMs == closing.positionMs &&
                                             entry.completed == closing.completed))
                                 }
-                                it.copy(favorites = device.favorites, chaseFavorites = chaseFavorites,
+                                it.copy(favorites = localFavorites, chaseFavorites = chaseFavorites,
                                     chaseFavoritesError = account.favoritesError.takeIf { owner != null }, history = history,
                                     historyOwnerId = owner, historyError = account.historyError,
                                     immersiveResume = closing?.takeUnless { synced },
@@ -537,10 +574,12 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            // Login, logout or switching account changes whose feed 猜你喜欢 shows.
+            // Changing owner also changes which recent IDs the home channel can use.
             accounts.state.map { accounts.ownerKey }.distinctUntilChanged().collect { owner ->
+                val feed = state.value.homeFeed
                 val pager = guessPager
-                if (state.value.homeFeed == HomeFeed.GUESS && pager != null && pager.owner != owner) refreshHome()
+                if (feed == HomeFeed.GUESS && pager != null && pager.owner != owner ||
+                    channelPager.supports(feed) && channelOwner != owner) refreshHome()
             }
         }
         requestHome(append = false, readStartupCard = true)
@@ -558,6 +597,15 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         mutableState.update { it.copy(home = FeedState(loaded = true, error = "账号恢复时间较长，正在等待验证")) }
         accounts.state.first { it.sessionStatus != AccountSessionStatus.RESTORING }
         mutableState.update { it.copy(home = FeedState(loading = true)) }
+    }
+
+    internal fun activeSingleColumn(feed: HomeFeed): Boolean =
+        if (feed == HomeFeed.GUESS) guessPager != null else channelPager.activeSingleColumn(feed)
+
+    internal fun onHomeCardsVisible(feed: HomeFeed, ids: List<String>) {
+        if (state.value.homeFeed != feed || ids.isEmpty()) return
+        if (feed == HomeFeed.GUESS) guessPager?.onVisible(ids)
+        else channelPager.onVisible(feed, ids)
     }
 
     internal fun onHomeCardViewed(cardId: String) {
@@ -620,7 +668,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         if (rememberOrigin && tab == AppTab.DOWNLOADS && state.value.tab != AppTab.DOWNLOADS) downloadsOrigin = state.value.tab
         if (rememberOrigin && tab == AppTab.DOWNLOAD_SETTINGS && state.value.tab != AppTab.DOWNLOAD_SETTINGS) downloadSettingsOrigin = state.value.tab
         if (rememberOrigin && tab == AppTab.ABOUT && state.value.tab != AppTab.ABOUT) aboutOrigin = state.value.tab
-        if (rememberOrigin && tab in setOf(AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES) && state.value.tab !in setOf(AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES)) myLibraryOrigin = state.value.tab
+        if (rememberOrigin && tab.isMyLibrary && !state.value.tab.isMyLibrary) myLibraryOrigin = state.value.tab
         if (rememberOrigin && tab.isLibrary && !state.value.tab.isLibrary && state.value.tab != AppTab.ACCOUNT) libraryOrigin = state.value.tab
         if (state.value.selectedCard != null) backToSearch()
         mutableState.update {
@@ -677,10 +725,12 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private fun requestHome(append: Boolean, retry: Boolean = false, readStartupCard: Boolean = false) {
         val current = state.value
         val guess = current.homeFeed == HomeFeed.GUESS
+        val channel = channelPager.supports(current.homeFeed)
         if (append && (current.home.loading || current.home.loadingMore || !current.home.hasMore)) return
-        val ownerAtRequest = if (guess) accounts.ownerKey else null
+        val ownerAtRequest = if (guess || channel) accounts.ownerKey else null
         val samePager = guessPager?.let { it.owner == ownerAtRequest } == true
-        val continuing = append && (!guess || samePager)
+        val continuing = append && (!guess || samePager) && (!channel || channelOwner == ownerAtRequest)
+        if (channel) channelOwner = ownerAtRequest
         if (!continuing) clearRecommendationPreloads(includeSelected = true)
         // A failed first page can leave a playable cached card. Keep it visible through a retry.
         val keepFirst = retry && guess && samePager && current.home.items.isNotEmpty() && !current.home.hasMore
@@ -716,13 +766,15 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             val home = try {
-                val page = if (guess) {
+                if (guess || channel) {
                     awaitRecommendationAccount()
                     owner = accounts.ownerKey
                     if (owner != ownerAtRequest && previous.items.isNotEmpty()) {
                         refreshHome()
                         return@launch
                     }
+                }
+                val page = if (guess) {
                     if (readStartupCard) {
                         val historyKey = accounts.recommendationHistoryKey(owner)
                         firstCard = withContext(Dispatchers.IO) { recommendationHistory.recentHomeCards(historyKey).firstOrNull() }
@@ -736,6 +788,11 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     guessPage(continuing, owner, retryEmpty)
+                } else if (channel) {
+                    channelOwner = owner
+                    channelPager.page(current.homeFeed, accounts.recommendationHistoryKey(owner), previous, owner) {
+                        accounts.ownerKey == owner
+                    }
                 } else {
                     repository.discover(current.homeFeed, previous.nextOffset, previous.items.map { it.id })
                 }
@@ -749,7 +806,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             }
             if (version != homeVersion || !currentCoroutineContext().isActive) return@launch
             if (guess && !continuing) HomeTiming.endRound(home.items.size, home.error != null)
-            if (guess && owner != accounts.ownerKey) refreshHome()
+            if ((guess || channel) && owner != accounts.ownerKey) refreshHome()
             else {
                 homeShownFor = current.homeFeed to owner
                 mutableState.update { it.copy(home = home) }
@@ -787,6 +844,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                     pullRefresh = !firstLoadForOwner,
                     fallbackOldestOnEmpty = true,
                     recentWindow = if (longHistory) GuessFeedPager.RECENT_WINDOW else 0,
+                    isCurrentOwner = { accounts.ownerKey == owner },
                     onImpressions = { impressionOwner, impressions ->
                         viewModelScope.launch { accounts.reportRecommendationImpressions(impressionOwner, impressions) }
                     },
@@ -899,17 +957,17 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         val acc = accounts.state.value
         val owner = accounts.ownerKey
         val signedIn = acc.sessionStatus == AccountSessionStatus.LOGGED_IN && acc.profile != null && owner != null
+        if (target.id in acc.hiddenFavoriteIds) {
+            if (signedIn) accounts.setFavorite(target, add = true, expectedOwner = owner)
+            else accounts.verifyFavoriteAccount()
+            return
+        }
         if (target.id in acc.favoriteUncertainIds) {
-            if (signedIn) {
-                accounts.resolveFavorite(target.id)
-            } else {
-                accounts.refresh()
-            }
+            if (signedIn) accounts.resolveFavorite(target.id) else accounts.verifyFavoriteAccount()
             return
         }
         val onDevice = state.value.favorites.any { it.card.id == target.id }
-        val inAccount = state.value.historyOwnerId != null &&
-            (acc.favorites.any { it.card.id == target.id } || target.id in acc.favoriteUncertainIds)
+        val inAccount = state.value.historyOwnerId != null && acc.favorites.any { it.card.id == target.id }
         if (onDevice || inAccount) {
             removeFavorite(target)
         } else if (signedIn) {
@@ -922,16 +980,21 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     /** Removes a favorite from both device and signed-in account so no ghost copy remains. */
     fun removeFavorite(card: DramaCard) {
         val acc = accounts.state.value
+        if (state.value.historyOwnerId != acc.profile?.id || card.id in acc.hiddenFavoriteIds) return
         val owner = accounts.ownerKey
         val signedIn = acc.sessionStatus == AccountSessionStatus.LOGGED_IN && acc.profile != null && owner != null
-        val onDevice = state.value.favorites.any { it.card.id == card.id }
-        val inAccount = state.value.historyOwnerId != null &&
-            (acc.favorites.any { it.card.id == card.id } || card.id in acc.favoriteUncertainIds)
-        if (onDevice) library.removeFavorite(card.id)
-        if (inAccount && signedIn) {
-            if (card.id in acc.favoriteUncertainIds) accounts.resolveFavorite(card.id)
-            else accounts.setFavorite(card, add = false, expectedOwner = owner)
+        val uncertain = card.id in acc.favoriteUncertainIds
+        val inAccount = acc.favorites.any { it.card.id == card.id }
+        if ((inAccount || uncertain) && !signedIn) {
+            accounts.verifyFavoriteAccount()
+            return
         }
+        if (uncertain) {
+            accounts.resolveFavorite(card.id)
+            return
+        }
+        if (state.value.favorites.any { it.card.id == card.id }) library.removeFavorite(card.id)
+        if (inAccount) accounts.setFavorite(card, add = false, expectedOwner = owner)
     }
     fun removeHistory(id: String) {
         val view = state.value
@@ -1076,8 +1139,66 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         mutableState.update { it.copy(portraitHideStatusBar = enabled) }
     }
 
+    fun setPortraitVideoBackdrop(enabled: Boolean) {
+        preferences.edit { putBoolean("portrait_video_backdrop", enabled) }
+        mutableState.update { it.copy(portraitVideoBackdrop = enabled) }
+    }
+
     fun reportPlayerPlaying(playing: Boolean) {
         playerCurrentlyPlaying = playing
+    }
+
+    private fun castTitle(): String {
+        val current = state.value
+        val detail = current.detail ?: return "红果独立版"
+        val episode = detail.episodes.getOrNull(current.episodePosition) ?: return detail.title
+        return "${detail.title} · 第 ${episode.index} 集"
+    }
+
+    internal fun castTo(device: DlnaDevice, requestId: Long, positionMs: Long, durationMs: Long) {
+        val current = state.value
+        val video = current.video
+        if (!current.playerOpen || current.playbackError != null || video == null || video.requestId != requestId) {
+            cast.dismissPicker()
+            showPlayerNotice("剧集已切换，请重新选择电视")
+            return
+        }
+        cast.connect(device, video, castTitle(), positionMs, durationMs)
+    }
+
+    private fun recordTvPosition(video: PreparedVideo, remote: CastUiState) {
+        if (!isCurrentVideo(video.episodeId, video.requestId)) return
+        if (!state.value.firstFrameRendered) onFirstFrame(video.episodeId, video.requestId)
+        if (remote.playing) accountPlaybacks[video.requestId]?.let { it.watchState = it.watchState.onPlaying() }
+        reportPlayerPlaying(remote.playing)
+        val clock = castWatch ?: watchTimeTracker.openSession().also { castWatch = it }
+        clock.update(remote.playing, hasMedia = true, visible = true, seeking = false)
+        savePosition(video.episodeId, remote.positionMs, video.requestId, remote.durationMs, periodic = true)
+    }
+
+    private fun stopCastClock() {
+        castWatch?.close()
+        castWatch = null
+        reportPlayerPlaying(false)
+    }
+
+    private fun returnToPhone(video: PreparedVideo?, remote: CastUiState, play: Boolean, message: String?) {
+        stopCastClock()
+        if (video != null && isCurrentVideo(video.episodeId, video.requestId)) {
+            val position = if (remote.ended) 0L else remote.positionMs
+            if (!remote.ended) savePosition(video.episodeId, position, video.requestId, remote.durationMs, force = true)
+            mutableState.update {
+                it.copy(resumePositionMs = position, resumePlayWhenReady = play && !remote.ended,
+                    firstFrameRendered = false, playbackStatus = if (play) "正在载入播放器" else "已暂停")
+            }
+        } else if (!play) {
+            mutableState.update { it.copy(resumePlayWhenReady = false) }
+        }
+        if (message != null) showPlayerNotice(message)
+    }
+
+    private fun stopCasting() {
+        if (castOwner.isInitialized()) cast.disconnect(resume = false)
     }
 
     fun showPlayerNotice(text: String) {
@@ -1200,6 +1321,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun triggerSleepTimerPause(notice: String) {
+        seasonJob?.cancel()
+        if (casting) cast.pauseForTimer()
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         mutableState.update {
@@ -1547,6 +1670,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         positionOverrideMs: Long? = null,
         fromImmersiveFeed: Boolean = false,
         immersiveMedia: ImmersivePlaybackMedia? = null,
+        returnsToDetail: Boolean = false,
     ) {
         val historyOwner = accounts.state.value.profile?.id
         detailHistoryOwner = historyOwner
@@ -1567,7 +1691,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 preparing = false, preparationStage = "", playbackError = null, episodePosition = selected,
                 playbackStatus = "", firstFrameRendered = false, resumePositionMs = position ?: 0,
                 resumePlayWhenReady = true, playerOpen = true, detailReturnsToPlayer = false,
-                playerReturnsToDetail = false, lastTransitionAutomatic = false, offlinePlayback = downloadId != null,
+                playerReturnsToDetail = returnsToDetail, lastTransitionAutomatic = false, offlinePlayback = downloadId != null,
                 sessionPlaybackSpeed = null,
             )
         }
@@ -1587,23 +1711,75 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     /** Opens the drama and starts its last-watched (or first) episode as soon as the episode list arrives. */
     fun playDrama(card: DramaCard) = openDramaInternal(card, null, autoPlay = true, returnsToDetail = false)
 
+    /** A panel can briefly outlive the episode during automatic transitions. */
+    internal fun playSeason(currentId: String, work: RelatedWork) {
+        val current = state.value
+        val detail = current.detail ?: return
+        if (current.offlinePlayback || casting || detail.id != currentId || detailHistoryOwner != accounts.state.value.profile?.id) return
+        val target = RelatedWorks.seasonChoices(detail.id, detail.title, current.related)
+            .firstOrNull { it.work?.series?.id == work.series.id }?.work ?: return
+        if (target.upcoming) return
+        val card = target.toCard()
+        if (!current.playerOpen) {
+            openDramaInternal(card, null, autoPlay = true, returnsToDetail = true)
+            return
+        }
+
+        // Keep the current player (and its landscape orientation) until the target can be opened.
+        val owner = detailHistoryOwner
+        val version = detailVersion
+        fun stillSelected() = version == detailVersion && state.value.playerOpen && !casting &&
+            accounts.state.value.profile?.id == owner
+        seasonJob?.cancel()
+        seasonJob = viewModelScope.launch {
+            val next = try { repository.details(card) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (stillSelected()) showPlayerNotice(readableFailure(error, "打开第${target.seasonNumber}季"))
+                return@launch
+            }
+            if (!stillSelected()) return@launch
+            seasonJob = null
+            val watched = visibleHistoryFor(card.id, owner)
+            val checkpoint = watched?.let { historyResume(next.episodes, it) }
+            val selected = checkpoint?.episodePosition ?: savedEpisodeIndex(next, owner)
+            flushPendingPlaybackPosition()
+            state.value.video?.let { accounts.flushProgress(accountPlaybacks[it.requestId]?.owner) }
+            openPreparedDrama(card, next, selected, watched, positionOverrideMs = checkpoint?.positionMs,
+                returnsToDetail = current.playerReturnsToDetail)
+        }
+    }
+
+    private fun savedEpisodeIndex(detail: DramaDetail, owner: String?): Int {
+        val key = resumeKey(owner, detail.id)
+        val lastId = preferences.getString("$key.episode", null)
+        val lastIndex = preferences.getInt("$key.index", -1)
+        return detail.episodes.indexOfFirst { it.id == lastId }.takeIf { it >= 0 }
+            ?: detail.episodes.indexOfFirst { it.index == lastIndex }.takeIf { it >= 0 } ?: 0
+    }
+
     private fun loadRelatedWorks(seriesId: String, version: Int) {
         relatedJob?.cancel()
         relatedJob = viewModelScope.launch {
-            // Secondary content: a failure leaves the section out without affecting the drama itself.
-            val works = try { repository.related(seriesId) }
-                catch (error: CancellationException) { throw error }
-                catch (_: Exception) { return@launch }
-            if (version == detailVersion) mutableState.update { it.copy(related = works) }
-            // The related plan carries no release date; look up the few upcoming works one by one.
-            for (work in works.filter { it.upcoming }.take(3)) {
-                val text = try { repository.upcomingRelease(work) }
-                    catch (error: CancellationException) { throw error }
-                    catch (_: Exception) { "" }
-                if (text.isEmpty() || version != detailVersion) continue
-                mutableState.update { state -> state.copy(related = state.related.map {
-                    if (it.series.id == work.series.id) it.copy(releaseText = text) else it }) }
+            collectRelatedWorks(seriesId) { works ->
+                if (version == detailVersion) mutableState.update { it.copy(related = works) }
             }
+        }
+    }
+
+    /** A library picker owns its results independently of the playing drama. Dates can arrive later. */
+    internal suspend fun collectRelatedWorks(seriesId: String, update: (List<RelatedWork>) -> Unit) {
+        var works = try { repository.related(seriesId) }
+            catch (error: CancellationException) { throw error }
+            catch (_: Exception) { return }
+        update(works)
+        for (work in works.filter { it.upcoming }.take(3)) {
+            val text = try { repository.upcomingRelease(work) }
+                catch (error: CancellationException) { throw error }
+                catch (_: Exception) { continue }
+            if (text.isBlank()) continue
+            works = works.map { if (it.series.id == work.series.id) it.copy(releaseText = text) else it }
+            update(works)
         }
     }
 
@@ -1643,11 +1819,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 follows.updateDetail(detail)
                 val watched = resume ?: visibleHistoryFor(card.id, historyOwner)
                 val checkpoint = watched?.let { historyResume(detail.episodes, it) }
-                val key = resumeKey(historyOwner, card.id)
-                val lastId = preferences.getString("$key.episode", null)
-                val lastIndex = preferences.getInt("$key.index", -1)
-                val selected = checkpoint?.episodePosition ?: detail.episodes.indexOfFirst { it.id == lastId }.takeIf { it >= 0 }
-                    ?: detail.episodes.indexOfFirst { it.index == lastIndex }.takeIf { it >= 0 } ?: 0
+                val selected = checkpoint?.episodePosition ?: savedEpisodeIndex(detail, historyOwner)
                 val shouldAutoPlay = autoPlay || (resume != null && checkpoint != null && !checkpoint.seriesEnded)
                 mutableState.update {
                     it.copy(
@@ -1749,8 +1921,17 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         val episode = detail.episodes.getOrNull(position) ?: return
         val historyOwner = detailHistoryOwner
         if (historyOwner != accounts.state.value.profile?.id) return
+        if (!automatic) seasonJob?.cancel()
         val uploadOwner = accounts.ownerKey
         if (historyOwner != accounts.state.value.profile?.id) return
+        if (casting) {
+            val remote = cast.state.value
+            if (current.video != null && !remote.ended) {
+                savePosition(current.video.episodeId, remote.positionMs, current.video.requestId, remote.durationMs, force = true)
+            }
+            stopCastClock()
+            cast.preparingNext()
+        }
         val local = run {
             val preferredId = downloadId ?: if (current.offlinePlayback) current.activeDownloadId else null
             completedDownload(detail.id, episode.id, preferredId)?.takeIf { downloadManager.setPlaybackInUse(it.id) }
@@ -1801,7 +1982,10 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         }
         releaseVideo(staleQueued)
         releaseVideo(current.video)
-        if (readyVideo != null) return
+        if (readyVideo != null) {
+            if (casting) cast.load(readyVideo, castTitle(), savedPosition)
+            return
+        }
         mediaJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val prepared = if (current.offlinePlayback) {
@@ -1810,6 +1994,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                         releaseDownload()
                         mutableState.update { it.copy(preparing = false, playbackError = if (local == null)
                             "本集未下载。" else "无法读取下载文件，请检查保存位置或重新下载。", playbackStatus = "") }
+                        stopCasting()
                     }
                     video ?: return@launch
                 } else {
@@ -1831,7 +2016,9 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                     releaseVideo(prepared)
                     return@launch
                 }
-                mutableState.update { it.copy(video = prepared.copy(requestId = requestId), preparing = false, playbackStatus = "正在载入播放器") }
+                val video = prepared.copy(requestId = requestId)
+                mutableState.update { it.copy(video = video, preparing = false, playbackStatus = "正在载入播放器") }
+                if (casting) cast.load(video, castTitle(), savedPosition)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -1841,6 +2028,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                         it.copy(preparing = false, playbackError = if (current.offlinePlayback)
                             "无法读取下载文件，请检查保存位置或重新下载。" else readableFailure(error, "准备播放"), playbackStatus = "")
                     }
+                    stopCasting()
                 }
             }
         }
@@ -1888,6 +2076,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
      * back on that page (or 继续播放) reopens the player where it was. Anything else that leaves the page releases it.
      */
     fun showDetailFromPlayer() {
+        seasonJob?.cancel()
+        stopCasting()
         flushPendingPlaybackPosition()
         val current = state.value
         if (current.selectedCard == null || current.detail == null) return closePlayer()
@@ -1902,6 +2092,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closePlayer() {
+        seasonJob?.cancel()
+        stopCasting()
         val current = state.value
         if (!current.playerOpen) return
         val previous = current.video
@@ -1972,7 +2164,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         if (!active) {
             flushPendingPlaybackPosition()
             state.value.video?.let { accounts.flushProgress(accountPlaybacks[it.requestId]?.owner) }
-            if (state.value.backgroundPlayback && state.value.playerOpen) {
+            if ((state.value.backgroundPlayback || casting) && state.value.playerOpen) {
                 return
             }
             discardPrefetch()
@@ -2222,6 +2414,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             triggerSleepTimerPause("本集已播完，定时关闭已暂停")
             return
         }
+        // A manual season choice takes priority over autoplay at the end of this episode.
+        if (seasonJob?.isActive == true) return
         val detail = current.detail ?: return
         if (current.offlinePlayback) {
             val target = nextDownloadedPosition(detail, current.episodePosition)
@@ -2248,7 +2442,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 next == null -> onPlaybackStatus(episodeId, requestId, "已播完最后一集")
                 next.upcoming -> onPlaybackStatus(episodeId, requestId, "已播完最后一集，${next.season}" +
                     next.releaseText.ifEmpty { "待上线" } + "，可在详情页预约")
-                current.autoPlayNext -> playDrama(next.toCard())
+                current.autoPlayNext && !casting -> playDrama(next.toCard())
                 else -> onPlaybackStatus(episodeId, requestId, "已播完最后一集，${next.season}可在详情页观看")
             }
         }
@@ -2362,6 +2556,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun cancelDetailAndMedia() {
+        seasonJob?.cancel()
+        stopCasting()
         immersivePlaybackCardId = null
         immersivePlayback.clear()
         ++detailVersion

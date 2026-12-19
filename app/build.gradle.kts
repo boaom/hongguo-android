@@ -13,9 +13,9 @@ android {
         applicationId = "com.hongguo.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("appVersionCode").orElse("64").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("0.9.3").get()
-        // 更新源指向自己的仓库，避免弹出上游更新提示（签名与分发渠道都不同）。
+        versionCode = providers.gradleProperty("appVersionCode").orElse("66").get().toInt()
+        versionName = providers.gradleProperty("appVersionName").orElse("0.9.4-beta.2").get()
+        // 更新源指向自己的仓库，避免弹出上游更新提示（签名与分发渠道不同）。
         buildConfigField("String", "UPDATE_REPOSITORY", "\"boaom/hongguo-android\"")
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"https://github.com/boaom/hongguo-android/releases/latest/download/update.json\"")
         testInstrumentationRunner = "com.hongguo.android.HongguoTestRunner"

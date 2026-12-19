@@ -122,7 +122,7 @@ import kotlin.math.roundToInt
  * ------------------------------------------------------------------------------------------- */
 
 private val Gold = Color(0xFFFFC56B)
-private val CoralGlow = Color(0xFFFF805F)
+internal val CoralGlow = Color(0xFFFF805F)
 private val WarmPeach = Color(0xFFFFD0B8)
 private val FeedTextShadow = Shadow(color = Color.Black.copy(alpha = 0.65f), offset = Offset(0f, 2f), blurRadius = 8f)
 
@@ -197,8 +197,7 @@ internal fun ImmersiveHome(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
-                    val loadingLabel = if (state.homeFeed == HomeFeed.LIVE_ACTION) "正在加载真人剧…" else "正在查找新推荐…"
-                    Text(loadingLabel, Modifier.padding(start = 12.dp), color = Color.White.copy(alpha = .8f), fontSize = 14.sp)
+                    Text(state.homeFeed.loadingLabel, Modifier.padding(start = 12.dp), color = Color.White.copy(alpha = .8f), fontSize = 14.sp)
                 }
             }
             items.isEmpty() -> Column(Modifier.align(Alignment.Center).padding(24.dp),
@@ -223,6 +222,14 @@ internal fun ImmersiveHome(
                 val settledCard = items.getOrNull(settledPage)
                 LaunchedEffect(settledCard?.id) {
                     settledCard?.id?.let(model::onHomeCardViewed)
+                }
+                HomeCardVisibilityEffect(state, model) {
+                    val page = pager.settledPage
+                    val card = items.getOrNull(page)
+                    if (card == null || commentsVisible || pager.isScrollInProgress || pager.currentPage != page ||
+                        kotlin.math.abs(pager.currentPageOffsetFraction) > .001f ||
+                        pager.layoutInfo.visiblePagesInfo.none { it.index == page && it.key == card.id }) emptyMap()
+                    else mapOf(card.id to 0)
                 }
                 val feedKey = items.first().id
                 val preview = rememberFeedPreview(settledCard, previewEnabled, state.historyOwnerId, state.playbackQuality, model,
@@ -371,8 +378,7 @@ internal fun ImmersiveHome(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = model::refreshHome, modifier = Modifier.testTag("immersive_refresh")) {
-                val refreshLabel = if (state.homeFeed == HomeFeed.LIVE_ACTION) "刷新真人剧" else "刷新推荐"
-                Icon(AppIcons.Refresh, refreshLabel, tint = Color.White.copy(alpha = 0.92f))
+                Icon(AppIcons.Refresh, "刷新${state.homeFeed.channelLabel}", tint = Color.White.copy(alpha = 0.92f))
             }
 
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -391,12 +397,6 @@ internal fun ImmersiveHome(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HomeFeedOrder.forEach { feed ->
-                        val label = when (feed) {
-                            HomeFeed.LATEST -> "最新"
-                            HomeFeed.LIVE_ACTION -> "真人剧"
-                            HomeFeed.COMIC -> "漫剧"
-                            else -> "推荐"
-                        }
                         val selected = state.homeFeed == feed
                         val color by animatedTabColor(selected, Color.White, Color.White.copy(alpha = 0.60f))
                         Box(
@@ -409,14 +409,8 @@ internal fun ImmersiveHome(
                                 .testTag("immersive_feed_${feed.name.lowercase()}"),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = label,
-                                color = color,
-                                fontSize = animatedTabSize(selected, 17.sp, 15.sp),
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                style = TextStyle(shadow = FeedTextShadow),
-                                maxLines = 1,
-                            )
+                            HomeFeedLabel(feed, selected, color, 17.sp, FontWeight.Bold,
+                                style = TextStyle(shadow = FeedTextShadow))
                         }
                     }
                 }
@@ -509,6 +503,7 @@ private fun ImmersiveFeedPage(card: DramaCard, page: Int, favorite: Boolean, wat
     BoxWithConstraints(modifier.then(viewport).clipToBounds()
         .background(if (sharedPicture) Color.Transparent else Color.Black).testTag("immersive_page_$page")) {
         val roomy = maxHeight >= 520.dp
+        val railSpacing = videoRailSpacing(maxHeight)
         val topScrim = if (wide) minOf(108.dp, maxHeight * .28f) else 108.dp
         val bottomScrim = if (wide) minOf(220.dp, maxHeight * .46f) else if (roomy) 236.dp else 196.dp
         // A prepared player may still have no visible frame. Reveal the shared surface only for this card.
@@ -587,7 +582,7 @@ private fun ImmersiveFeedPage(card: DramaCard, page: Int, favorite: Boolean, wat
                     FeedTitle(card, page, roomy) { model.openDrama(card) }
                     FeedPlayButton(card, page, preview, watched, roomy, model, Modifier.fillMaxWidth().padding(top = 2.dp))
                 }
-                FeedActionRail(card, page, favorite, preview, model, spacing = if (roomy) 14.dp else 8.dp, onOpenComments = onOpenComments)
+                FeedActionRail(card, page, favorite, preview, model, spacing = railSpacing, onOpenComments = onOpenComments)
             }
         }
     }
@@ -701,21 +696,21 @@ private fun FeedActionRail(card: DramaCard, page: Int, favorite: Boolean, previe
     val favoriteCount = if (baseFavorites > 0L) (baseFavorites + favoriteDelta).coerceAtLeast(0L) else 0L
     val commentCount = preview?.episode?.commentCount?.takeIf { it > 0L } ?: card.commentCount
     Column(verticalArrangement = Arrangement.spacedBy(spacing), horizontalAlignment = Alignment.CenterHorizontally) {
-        RailAction(
+        VideoRailAction(
             icon = if (favorite) AppIcons.StarFilled else AppIcons.Star,
             label = formatRailCount(favoriteCount, if (favorite) "已收藏" else "收藏"),
             contentDescription = if (favorite) "取消收藏" else "收藏",
-            tint = if (favorite) Gold else Color.White,
+            highlighted = favorite,
             tag = "immersive_favorite_$page",
         ) { model.toggleFavorite(card) }
-        RailAction(
+        VideoRailAction(
             icon = AppIcons.Comment,
             label = formatRailCount(commentCount, "评论"),
             contentDescription = "评论",
             tag = "immersive_comments_$page",
             onClick = onOpenComments,
         )
-        RailAction(
+        VideoRailAction(
             icon = AppIcons.Grid,
             label = "选集",
             contentDescription = "选集",
@@ -820,27 +815,31 @@ private fun feedResume(card: DramaCard, preview: FeedPreviewUi?, saved: LibraryE
         completed = preview.ended)
 }
 
+internal fun videoRailSpacing(height: Dp): Dp = if (height >= 520.dp) 14.dp else 8.dp
+
+/** Shared by home previews and the episode player. */
 @Composable
-private fun RailAction(
+internal fun VideoRailAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     contentDescription: String = label,
-    tint: Color = Color.White,
     tag: String,
+    highlighted: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Column(
         Modifier
             .widthIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClickLabel = contentDescription, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = contentDescription, onClick = onClick)
             .semantics { this.contentDescription = contentDescription }
             .testTag(tag)
             .padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(30.dp))
+        Icon(icon, null, tint = if (highlighted) Gold else Color.White, modifier = Modifier.size(30.dp))
         Text(
             label,
             color = Color.White,

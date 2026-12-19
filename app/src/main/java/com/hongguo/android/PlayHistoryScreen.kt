@@ -21,6 +21,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hongguo.account.AccountState
+import com.hongguo.account.AccountViewModel
+
+@Composable
+internal fun MyReservationsScreen(accountModel: AccountViewModel, model: HongguoViewModel) {
+    Column(Modifier.fillMaxSize().testTag("my_reservations_screen")) {
+        LocalPageHeader("我的预约", "my_reservations_back", model::closeMyLibrary)
+        UpcomingScheduleList(accountModel, model::openDrama, Modifier.fillMaxWidth().weight(1f))
+    }
+}
 
 @Composable
 internal fun PlayHistoryScreen(state: HongguoUiState, model: HongguoViewModel) {
@@ -36,7 +46,7 @@ internal fun PlayHistoryScreen(state: HongguoUiState, model: HongguoViewModel) {
 
 /** 我的收藏 opened from 我的: unified favorites list across device and signed-in account. */
 @Composable
-internal fun LocalFavoritesScreen(state: HongguoUiState, model: HongguoViewModel) {
+internal fun LocalFavoritesScreen(state: HongguoUiState, model: HongguoViewModel, account: AccountState) {
     var managing by rememberSaveable(state.historyOwnerId) { mutableStateOf(false) }
     var confirmClear by rememberSaveable(state.historyOwnerId) { mutableStateOf(false) }
     val entries = state.chaseFavorites.map { it.entry }
@@ -48,14 +58,15 @@ internal fun LocalFavoritesScreen(state: HongguoUiState, model: HongguoViewModel
         LocalPageHeader("我的收藏", "local_favorites_back", model::closeMyLibrary, entries.isNotEmpty(), managing,
             { managing = !managing }, { confirmClear = true }, "favorites", showClear = canClear,
             onRefresh = if (state.historyOwnerId != null) model::reloadLibrary else null)
-        LocalLibraryList(entries, false, managing, model, Modifier.fillMaxWidth().weight(1f), state.libraryError ?: state.chaseFavoritesError)
+        LocalLibraryList(entries, false, managing, model, Modifier.fillMaxWidth().weight(1f),
+            state.libraryError ?: state.chaseFavoritesError, account)
     }
     if (confirmClear) LocalClearDialog(false, model) { confirmClear = false }
 }
 
 @Composable
-private fun LocalPageHeader(title: String, backTag: String, onBack: () -> Unit, hasEntries: Boolean, managing: Boolean,
-                            onManage: () -> Unit, onClear: () -> Unit, kind: String, showClear: Boolean = true,
+private fun LocalPageHeader(title: String, backTag: String, onBack: () -> Unit, hasEntries: Boolean = false, managing: Boolean = false,
+                            onManage: () -> Unit = {}, onClear: () -> Unit = {}, kind: String = "", showClear: Boolean = true,
                             onRefresh: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 2.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack, modifier = Modifier.testTag(backTag)) {

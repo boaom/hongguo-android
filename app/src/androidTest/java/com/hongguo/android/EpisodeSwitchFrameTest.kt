@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguo.android
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.activity.ComponentActivity
@@ -56,6 +57,8 @@ class EpisodeSwitchFrameTest {
             val before = pictureLevel()
             assertTrue("The fixture must paint a non-black frame: $before", before > 40)
 
+            val portrait = compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+            val label = compose.onNodeWithTag("player_episode_label")
             fun startSwitch(position: Int) {
                 compose.runOnIdle {
                     val old = state.value
@@ -64,9 +67,10 @@ class EpisodeSwitchFrameTest {
                 }
                 compose.mainClock.advanceTimeBy(550)
                 compose.waitUntil(5_000) { compose.onNodeWithTag("episode_placeholder_${position + 1}").isDisplayed() }
-                compose.onNodeWithTag("player_episode_label").assertDoesNotExist()
                 compose.onNodeWithTag("media_status").assertDoesNotExist()
                 compose.onNodeWithText("第 ${position + 1} 集").assertDoesNotExist()
+                if (portrait) label.assertDoesNotExist()
+                else compose.onNodeWithText("第 ${position + 1} 集 / 共 64 集").assertDoesNotExist()
                 val held = pictureLevel()
                 assertTrue("Previous picture must remain on screen: $before vs $held", abs(before - held) < 15)
             }
@@ -82,7 +86,8 @@ class EpisodeSwitchFrameTest {
             compose.onNodeWithTag("episode_placeholder_64").assertIsDisplayed()
             compose.runOnIdle { state.value = state.value.copy(firstFrameRendered = true) }
             compose.onNodeWithTag("episode_placeholder_64").assertDoesNotExist()
-            compose.onNodeWithTag("player_episode_label").assertTextEquals("第 64 集")
+            if (portrait) label.assertTextEquals("第 64 集")
+            else compose.onNodeWithText("第 64 集 / 共 64 集").assertIsDisplayed()
             compose.runOnIdle {
                 assertSame(player, compose.activity.window.decorView.allViews.filterIsInstance<PlayerView>().single().player)
             }
