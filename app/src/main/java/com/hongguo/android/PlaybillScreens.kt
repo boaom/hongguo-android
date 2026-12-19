@@ -159,7 +159,7 @@ internal fun PlaybillHome(state: HongguoUiState, model: HongguoViewModel) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(Int.MAX_VALUE))
                 .slidingIndicator(tabs, state.homeFeed, Orange, width = 22.dp, height = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.Bottom) {
-                listOf(HomeFeed.RECOMMEND to "热度", HomeFeed.LATEST to "新剧", HomeFeed.COMIC to "漫剧",
+                listOf(HomeFeed.RECOMMEND to "热度", HomeFeed.LIVE_ACTION to "真人剧", HomeFeed.COMIC to "漫剧",
                     HomeFeed.GUESS to "推荐").forEach { (feed, label) ->
                     val selected = state.homeFeed == feed
                     val color by animatedTabColor(selected, Ink, Muted)
