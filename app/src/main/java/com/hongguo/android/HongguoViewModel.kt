@@ -175,6 +175,7 @@ data class HongguoUiState(
     /** Whether closing the player returns to the detail page (false when launched directly from feed/continue-watching). */
     val playerReturnsToDetail: Boolean = true,
     val autoPlayNext: Boolean = true,
+    val defaultMuted: Boolean = false,
     val preloadNext: Boolean = true,
     val preloadRecommend: Boolean = true,
     val autoPictureInPicture: Boolean = false,
@@ -233,7 +234,9 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     private val mutableState = MutableStateFlow(HongguoUiState(
         query = "",
         searchHistory = loadSearchHistory(preferences),
-        autoPlayNext = preferences.getBoolean("auto_play_next", true), preloadNext = preferences.getBoolean("preload_next", true),
+        autoPlayNext = preferences.getBoolean("auto_play_next", true),
+        defaultMuted = preferences.getBoolean("default_muted", false),
+        preloadNext = preferences.getBoolean("preload_next", true),
         preloadRecommend = preferences.getBoolean("preload_recommend", true),
         autoPictureInPicture = preferences.getBoolean("auto_picture_in_picture", false),
         backgroundPlayback = preferences.getBoolean("background_playback", false),
@@ -311,7 +314,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     private var homeShownFor: Pair<HomeFeed, String?>? = null
     private val historyDirectory = application.filesDir.resolve("recommendations")
     private val recommendationHistory = RecommendationHistory(historyDirectory)
-    private val channelPager = HomeChannelPager(historyDirectory, accounts::recommendations, repository::discover)
+    private val channelPager = HomeChannelPager(historyDirectory, accounts::recommendations)
     private var channelOwner: String? = null
     private val loadedRecommendationOwners = mutableSetOf<String>()
     private var relatedJob: Job? = null
@@ -1077,6 +1080,10 @@ class HongguoViewModel internal constructor(application: Application, castTransp
             prefetchNext()
         }
     }
+    fun setDefaultMuted(enabled: Boolean) {
+        preferences.edit().putBoolean("default_muted", enabled).apply()
+        mutableState.update { it.copy(defaultMuted = enabled) }
+    }
     fun setPreloadRecommend(enabled: Boolean) {
         preferences.edit { putBoolean("preload_recommend", enabled) }
         mutableState.update { it.copy(preloadRecommend = enabled) }
@@ -1150,7 +1157,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
 
     private fun castTitle(): String {
         val current = state.value
-        val detail = current.detail ?: return "红果独立版"
+        val detail = current.detail ?: return "有个果"
         val episode = detail.episodes.getOrNull(current.episodePosition) ?: return detail.title
         return "${detail.title} · 第 ${episode.index} 集"
     }
