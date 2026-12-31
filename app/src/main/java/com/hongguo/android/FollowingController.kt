@@ -1,6 +1,7 @@
 package com.hongguo.android
 
 import android.os.SystemClock
+import com.hongguo.account.protocol.FollowingProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -9,10 +10,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** An album ID or its children cannot be submitted as a direct series follow. */
+internal fun DramaDetail.supportsAccountFollowing() = FollowingProtocol.supports(id) &&
+    episodes.isNotEmpty() && episodes.none { it.albumId.isNotEmpty() }
+
 /** The announced total can include episodes which aren't available for playback yet. */
 internal fun DramaDetail.followCard() = DramaCard(
     id, title, cover, episodes.maxOfOrNull { it.index }?.takeIf { it > 0 } ?: episodes.size,
-    summary, firstEpisodeVid = episodes.firstOrNull()?.id.orEmpty(),
+    summary, firstEpisodeVid = episodes.firstOrNull()?.takeIf { it.albumId.isEmpty() }?.id.orEmpty(),
+    score = score, studio = studio,
 )
 
 internal fun FollowingEntry.withDetail(detail: DramaDetail, now: Long): FollowingEntry {
@@ -25,7 +31,10 @@ internal fun FollowingEntry.withDetail(detail: DramaDetail, now: Long): Followin
             title = next.title.takeUnless { it.isBlank() || it == card.id } ?: card.title,
             cover = next.cover.ifBlank { card.cover },
             summary = next.summary.ifBlank { card.summary },
-            firstEpisodeVid = next.firstEpisodeVid.ifBlank { card.firstEpisodeVid },
+            score = next.score ?: card.score,
+            studio = next.studio.ifBlank { card.studio },
+            firstEpisodeVid = if (detail.episodes.first().albumId.isNotEmpty()) ""
+                else next.firstEpisodeVid.ifBlank { card.firstEpisodeVid },
         ),
         updatedAt = if (next.episodeCount > card.episodeCount) now else updatedAt,
         serializing = detail.serializing ?: serializing,
@@ -116,10 +125,11 @@ internal class FollowingController(
         }
     }
 
-    fun toggle(detail: DramaDetail) {
+    fun set(detail: DramaDetail, enabled: Boolean) {
         if (!active()) return
         val entries = state.value.following
-        if (entries.any { it.card.id == detail.id }) {
+        if (entries.any { it.card.id == detail.id } == enabled) return
+        if (!enabled) {
             remove(setOf(detail.id))
         } else if (detail.serializing == true && detail.episodes.isNotEmpty()) {
             val card = detail.followCard()

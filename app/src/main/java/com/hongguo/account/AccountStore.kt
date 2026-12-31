@@ -8,6 +8,8 @@ import com.hongguo.account.protocol.AccountCredentials
 import com.hongguo.account.protocol.AccountCredentialSource
 import com.hongguo.account.protocol.CloudProfile
 import com.hongguo.account.protocol.DeviceRegister
+import com.hongguo.account.protocol.FavoriteFolder
+import com.hongguo.account.protocol.FollowingProtocol
 import com.hongguo.account.protocol.ProfileRules
 import com.hongguo.account.protocol.WebsiteProfile
 import com.hongguo.account.protocol.validBusinessAccountId
@@ -22,9 +24,20 @@ import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
+import javax.crypto.AEADBadTagException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/** Closed set of local diagnostics. Provider messages and snapshot contents must stay private. */
+internal enum class AccountReadStage(val hint: String) {
+    FILE("暂时无法读取账号文件"),
+    KEYSTORE("设备密钥暂不可用"),
+    INTEGRITY("账号文件校验未通过"),
+    CONTENT("无法识别账号文件内容"),
+}
+
+internal class AccountReadFailure(val stage: AccountReadStage) : IOException(stage.hint)
 
 /** Private account and installation files, encrypted and synchronously committed. */
 internal class AccountStore(context: Context, private val keyAlias: String = KEY_ALIAS) : AccountPersistence {
@@ -35,12 +48,15 @@ internal class AccountStore(context: Context, private val keyAlias: String = KEY
 
     override fun load(): AccountDisk = synchronized(LOCK) {
         try {
-            val result = read(file, AAD, MAX_BYTES)?.let(AccountDiskCodec::decode) ?: AccountDisk()
+            val result = read(file, AAD, MAX_BYTES)?.let {
+                try { AccountDiskCodec.decode(it) }
+                catch (_: Exception) { throw AccountReadFailure(AccountReadStage.CONTENT) }
+            } ?: AccountDisk()
             accountReadFailed = false
             result
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             accountReadFailed = true
-            throw IOException("无法读取本机加密账号资料，请稍后重试")
+            throw (error as? AccountReadFailure ?: AccountReadFailure(AccountReadStage.FILE))
         }
     }
 
@@ -79,12 +95,45 @@ internal class AccountStore(context: Context, private val keyAlias: String = KEY
             }
             result.toByteArray()
         }
-        if (encoded.size < 32 || encoded[0] != VERSION) throw IOException("账号文件格式无效")
+        if (encoded.size < 32 || encoded[0] != VERSION) throw AccountReadFailure(AccountReadStage.CONTENT)
+        return try {
+            val keys = keyStore()
+            val dedicated = accountKey(keys, file)
+            val key = dedicated ?: existingKey(keys, keyAlias) ?: throw AccountReadFailure(AccountReadStage.KEYSTORE)
+            try {
+                decrypt(key, aad, encoded)
+            } catch (error: AEADBadTagException) {
+                // v1 records no alias. If the dedicated alias was unavailable at write time,
+                // the original installation key may still authenticate the same account file.
+                if (dedicated == null) throw error
+                val original = existingKey(keys, keyAlias) ?: throw error
+                decrypt(original, aad, encoded)
+            }
+        } catch (_: AEADBadTagException) {
+            throw AccountReadFailure(AccountReadStage.INTEGRITY)
+        } catch (_: Exception) {
+            throw AccountReadFailure(AccountReadStage.KEYSTORE)
+        }
+    }
+
+    private fun decrypt(key: SecretKey, aad: ByteArray, encoded: ByteArray): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val key = existingKey(keyStore(), file) ?: throw IOException("暂时无法读取本机账号密钥")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, encoded.copyOfRange(1, 13)))
         cipher.updateAAD(aad)
-        return String(cipher.doFinal(encoded.copyOfRange(13, encoded.size)), Charsets.UTF_8)
+        // Bound individual Keystore calls on older TV ROMs. Keep the authentication tag
+        // in the final chunk and never pass partial results to the account decoder.
+        var offset = 13
+        var partial: java.io.ByteArrayOutputStream? = null
+        while (encoded.size - offset > KEYSTORE_CHUNK_BYTES + 16) {
+            cipher.update(encoded, offset, KEYSTORE_CHUNK_BYTES)?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                if (partial == null) partial = java.io.ByteArrayOutputStream()
+                partial?.write(bytes)
+            }
+            offset += KEYSTORE_CHUNK_BYTES
+        }
+        val last = cipher.doFinal(encoded, offset, encoded.size - offset)
+        val verified = partial?.apply { write(last) }?.toByteArray() ?: last
+        return String(verified, Charsets.UTF_8)
     }
 
     private fun write(file: AtomicFile, aad: ByteArray, maxBytes: Int, value: String) {
@@ -120,8 +169,12 @@ internal class AccountStore(context: Context, private val keyAlias: String = KEY
 
     private val separateAccountAlias get() = "$keyAlias.account"
 
-    private fun existingKey(keys: KeyStore, target: AtomicFile): SecretKey? {
-        val alias = if (target === file && keys.containsAlias(separateAccountAlias)) separateAccountAlias else keyAlias
+    // AndroidKeyStore.containsAlias can also return false for a transient lookup error.
+    // Fetch the key directly so an unavailable Keystore can trigger the normal startup retry.
+    private fun accountKey(keys: KeyStore, target: AtomicFile): SecretKey? =
+        if (target === file) existingKey(keys, separateAccountAlias) else null
+
+    private fun existingKey(keys: KeyStore, alias: String): SecretKey? {
         val key = keys.getKey(alias, null)
         if (key is SecretKey) return key
         if (key != null || keys.containsAlias(alias)) throw UnrecoverableKeyException()
@@ -132,7 +185,7 @@ internal class AccountStore(context: Context, private val keyAlias: String = KEY
         val keys = keyStore()
         fun cipher(key: SecretKey) = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
         try {
-            existingKey(keys, target)?.let { return cipher(it) }
+            (accountKey(keys, target) ?: existingKey(keys, keyAlias))?.let { return cipher(it) }
         } catch (error: GeneralSecurityException) {
             // An invalidated key can still have a visible alias. Only a new account without
             // a snapshot may move to its own alias. Never replace the installation key.
@@ -162,6 +215,7 @@ internal class AccountStore(context: Context, private val keyAlias: String = KEY
         private const val KEY_ALIAS = "hongguo.personal.account.v1"
         private const val MAX_BYTES = 12 * 1024 * 1024
         private const val MAX_SMS_DEVICE_BYTES = 64 * 1024
+        private const val KEYSTORE_CHUNK_BYTES = 16 * 1024
         private const val VERSION: Byte = 1
         private val AAD = "com.hongguo.android.account.v1".toByteArray(Charsets.US_ASCII)
         private val SMS_DEVICE_AAD = "com.hongguo.android.sms-device.v1".toByteArray(Charsets.US_ASCII)
@@ -206,6 +260,10 @@ internal object AccountDiskCodec {
         "smsRetryAt" to value.smsRetryAt,
         "accounts" to value.accounts.mapValues { (_, cache) -> mapOf(
             "library" to library(cache),
+            "favoriteFolders" to cache.favoriteFolders.map { folder ->
+                mapOf("id" to folder.id, "name" to folder.name, "ids" to folder.seriesIds.toList(),
+                    "partial" to folder.partial, "detailUnavailable" to folder.detailUnavailable)
+            },
             "hiddenFavoriteIds" to cache.hiddenFavoriteIds.filter(::validContentId),
             "reservations" to Json.parse(LibraryCodec.encode(LibrarySnapshot(history = cache.reservations))),
             "online" to cache.reservationOnlineIds.toList(),
@@ -213,6 +271,7 @@ internal object AccountDiskCodec {
             "likes" to Json.parse(LibraryCodec.encode(LibrarySnapshot(history = cache.likes))),
             "pending" to cache.pending.mapValues { (_, progress) -> mapOf("entry" to entry(progress.entry), "duration" to progress.durationMs, "revision" to progress.revision) },
             "attempts" to cache.favoriteAttempts.mapValues { (_, attempt) -> mapOf("add" to attempt.add, "at" to attempt.startedAt) },
+            "pendingFollowing" to cache.pendingFollowing,
             "syncEnabled" to cache.syncEnabled, "lastSyncAt" to cache.lastSyncAt,
         ) },
     ))
@@ -239,6 +298,13 @@ internal object AccountDiskCodec {
             val likes = cache["likes"]?.let { LibraryCodec.decode(Json.stringify(it)).history }.orEmpty()
             AccountCache(
                 history = library.history, favorites = library.favorites, likes = likes, reservations = reservations,
+                favoriteFolders = list(cache["favoriteFolders"]).take(500).mapNotNull { value ->
+                    val folder = map(value)
+                    val id = (folder["id"] as? String)?.takeIf(::validContentId) ?: return@mapNotNull null
+                    val name = (folder["name"] as? String)?.trim()?.takeIf { it.length in 1..128 } ?: return@mapNotNull null
+                    FavoriteFolder(id, name, list(folder["ids"]).filterIsInstance<String>().filter(::validContentId).toSet(),
+                        partial = folder["partial"] == true, detailUnavailable = folder["detailUnavailable"] == true)
+                }.distinctBy { it.id },
                 hiddenFavoriteIds = list(cache["hiddenFavoriteIds"]).filterIsInstance<String>().filter(::validContentId).toSet(),
                 reservationOnlineIds = list(cache["online"]).filterIsInstance<String>().filter(::validContentId).toSet(),
                 // Absent in data saved by versions before 0.7.25.
@@ -257,6 +323,9 @@ internal object AccountDiskCodec {
                     val attempt = map(item)
                     FavoriteAttempt(attempt["add"] == true, number(attempt["at"]))
                 },
+                pendingFollowing = map(cache["pendingFollowing"]).mapNotNull { (id, target) ->
+                    if (FollowingProtocol.supports(id) && target is Boolean) id to target else null
+                }.toMap(),
                 syncEnabled = cache["syncEnabled"] == true, lastSyncAt = number(cache["lastSyncAt"]),
             )
         }

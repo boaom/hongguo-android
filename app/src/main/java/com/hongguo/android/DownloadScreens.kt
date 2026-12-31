@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
@@ -71,7 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -169,21 +169,9 @@ internal fun DownloadEpisodePicker(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = sheetState,
-        containerColor = CardSurface,
-        contentColor = Ink,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 14.dp)
-                .testTag("download_picker_sheet"),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    @Composable
+    fun PickerOptions() {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Header
             Row(
                 Modifier.fillMaxWidth(),
@@ -309,15 +297,35 @@ internal fun DownloadEpisodePicker(
             if (selectableEpisodes.isEmpty()) {
                 Text("本剧所有剧集均已缓存或在下载队列中。", color = Muted, fontSize = 13.sp)
             }
+        }
+    }
 
-            // Episode grid
-            val maxGridHeight = (LocalConfiguration.current.screenHeightDp * 0.38f).dp.coerceIn(180.dp, 320.dp)
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        containerColor = CardSurface,
+        contentColor = Ink,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 14.dp)
+                .testTag("download_picker_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Reserve the footer first. On short landscape windows the options and episodes
+            // scroll together, including when a warning or a second line of text is displayed.
             LazyVerticalGrid(
                 columns = GridCells.Fixed(5),
-                modifier = Modifier.fillMaxWidth().heightIn(max = maxGridHeight),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).testTag("download_picker_grid"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    PickerOptions()
+                }
                 gridItems(displayedEpisodes, key = Episode::id) { episode ->
                     val task = existingByEpisode[episode.id]
                     val locked = task != null && task.state in lockedStates
@@ -412,7 +420,7 @@ internal fun DownloadEpisodePicker(
                     modifier = Modifier.height(42.dp).testTag("download_enqueue"),
                     shape = RoundedCornerShape(12.dp),
                     onClick = {
-                        if (settings.directoryUri == null && !hasLegacyDownloadStoragePermission(context)) {
+                        if (settings.sharedDownloads && !hasLegacyDownloadStoragePermission(context)) {
                             error = null
                             awaitingPermission = true
                             permissionRequest.launch(legacyDownloadStoragePermissions)
@@ -1737,12 +1745,12 @@ internal fun DownloadSettingsScreen(manager: OfflineDownloadManager, onBack: () 
     var directoryPending by remember { mutableStateOf(false) }
     var directoryError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    fun changeDirectory(uri: Uri?) {
+    fun changeDirectory(uri: Uri?, sharedDownloads: Boolean = false) {
         directoryPending = true
         directoryError = null
         scope.launch {
             try {
-                manager.setDirectory(uri)
+                manager.setDirectory(uri, sharedDownloads)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -1855,9 +1863,11 @@ internal fun DownloadSettingsScreen(manager: OfflineDownloadManager, onBack: () 
                 Text("保存目录", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
             Text(settings.directoryName, color = Ink, fontSize = 13.sp, modifier = Modifier.testTag("download_directory_name"))
-            val spaceText = availableBytes?.let { "按剧名自动建子文件夹保存 · 手机剩余可用 ${CacheStorage.formatBytes(it)}" }
-                ?: "按剧名自动建子文件夹保存"
-            Text(spaceText, color = Muted, fontSize = 12.sp)
+            val privateStorage = settings.directoryUri == null && !settings.sharedDownloads
+            val notice = if (privateStorage) "新缓存不显示在相册中，卸载应用时会一并删除。原有文件保留在原目录。"
+                else "按剧名新建子文件夹，视频可能出现在相册中。"
+            Text(notice, color = Muted, fontSize = 12.sp)
+            availableBytes?.let { Text("手机剩余可用 ${CacheStorage.formatBytes(it)}", color = Muted, fontSize = 12.sp) }
             directoryError?.let { Text(it, color = StatusWarn, fontSize = 12.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(
@@ -1872,8 +1882,19 @@ internal fun DownloadSettingsScreen(manager: OfflineDownloadManager, onBack: () 
                         }
                     },
                 ) { Text(if (directoryPending) "正在校验目录…" else "选择文件夹", color = AccentInk) }
-                if (settings.directoryUri != null) {
-                    TextButton(enabled = !directoryPending, onClick = { changeDirectory(null) }) { Text("恢复默认", color = Muted) }
+                if (!settings.sharedDownloads) {
+                    TextButton(
+                        enabled = !directoryPending,
+                        modifier = Modifier.testTag("download_use_shared"),
+                        onClick = { changeDirectory(null, sharedDownloads = true) },
+                    ) { Text("公共下载目录", color = AccentInk) }
+                }
+                if (!privateStorage) {
+                    TextButton(
+                        enabled = !directoryPending,
+                        modifier = Modifier.testTag("download_use_private"),
+                        onClick = { changeDirectory(null) },
+                    ) { Text("恢复私有", color = Muted) }
                 }
             }
         }
@@ -1902,7 +1923,7 @@ internal fun DownloadSettingsScreen(manager: OfflineDownloadManager, onBack: () 
             text = {
                 Column(Modifier.selectableGroup()) {
                     formatError?.let { Text(it, color = StatusWarn, fontSize = 13.sp) }
-                    DownloadFormat.entries.forEach { format ->
+                    DownloadFormat.entries.filter { it == DownloadFormat.MP4 || android.os.Build.VERSION.SDK_INT >= 26 }.forEach { format ->
                         val selected = settings.format == format
                         Row(
                             modifier = Modifier

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -75,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hongguo.android.danmaku.DanmakuPrefs
@@ -96,21 +98,28 @@ private fun danmakuSectionGap(compact: Boolean) = when {
 }
 
 @Composable
-internal fun DanmakuControl(enabled: Boolean, settingsOpen: Boolean, onToggle: () -> Unit, onSettings: () -> Unit) {
+internal fun DanmakuControl(
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    portraitWidth: Dp? = null,
+    settingsOpen: Boolean = false,
+    onSettings: (() -> Unit)? = null,
+) {
     val toggleLabel = if (enabled) "关闭弹幕" else "开启弹幕"
-    Box(Modifier.size(44.dp).playerControlBackground(enabled)
+    Box(Modifier.width(portraitWidth ?: 48.dp)
         .testTag("player_danmaku")
-        .clickable(onClickLabel = toggleLabel, onClick = onToggle)
-        .semantics { contentDescription = toggleLabel },
+        .clickable(role = Role.Button, onClickLabel = toggleLabel, onClick = onToggle)
+        .semantics { contentDescription = toggleLabel }
+        .then(if (portraitWidth == null) Modifier.height(48.dp) else Modifier.portraitActionSurface()),
         contentAlignment = Alignment.Center) {
-        DanmakuGlyph(enabled, if (enabled) PlayerOverlayAccent else Color.White, Modifier.size(26.dp))
+        DanmakuGlyph(enabled, if (enabled) CoralGlow else Color.White, Modifier.size(24.dp))
     }
-    Box(Modifier.size(44.dp).playerControlBackground(settingsOpen)
+    if (onSettings != null) Box(Modifier.size(48.dp)
         .testTag("player_danmaku_settings")
-        .clickable(onClickLabel = "弹幕设置", onClick = onSettings)
+        .clickable(role = Role.Button, onClickLabel = "弹幕设置", onClick = onSettings)
         .semantics { contentDescription = "弹幕设置" },
         contentAlignment = Alignment.Center) {
-        DanmakuGlyph(true, if (settingsOpen) PlayerOverlayAccent else Color.White, Modifier.size(26.dp), settings = true)
+        DanmakuGlyph(true, if (settingsOpen) CoralGlow else Color.White, Modifier.size(24.dp), settings = true)
     }
 }
 
@@ -358,6 +367,27 @@ private fun DanmakuStyleTab(
                     )
                 }
             }
+        }
+        Row(
+            Modifier.fillMaxWidth().testTag("player_danmaku_merge_duplicates")
+                .toggleable(settings.mergeDuplicates, enabled = enabled, role = Role.Switch) {
+                    onChange(settings.copy(mergeDuplicates = it))
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("合并重复弹幕", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("3 秒内相同的弹幕只显示一次，并标注次数", color = Color.White.copy(alpha = .65f), fontSize = 11.sp)
+            }
+            Switch(
+                checked = settings.mergeDuplicates, onCheckedChange = null, enabled = enabled,
+                modifier = Modifier.height(if (compact) 36.dp else 48.dp).scale(.80f),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White, checkedTrackColor = PlayerOverlayAccent,
+                    uncheckedThumbColor = Color.White, uncheckedTrackColor = Color.White.copy(alpha = .20f),
+                    uncheckedBorderColor = Color.White.copy(alpha = .28f),
+                ),
+            )
         }
     }
 }

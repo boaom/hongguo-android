@@ -86,7 +86,7 @@ internal fun PlayerMoreContent(
     isPortrait: Boolean = true,
     subview: PlayerMoreSubview,
     onSubviewChange: (PlayerMoreSubview) -> Unit,
-    onSelectAspectMode: (PlayerAspectMode) -> Unit,
+    onSelectAspectMode: (mode: PlayerAspectMode, landscape: Boolean) -> Unit,
     onSelectQuality: (String) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onToggleBackgroundPlayback: () -> Unit,
@@ -105,6 +105,7 @@ internal fun PlayerMoreContent(
     downloadedCount: Int = 0,
     onOpenDownload: (() -> Unit)? = null,
     onCast: (() -> Unit)? = null,
+    onOpenSystemPlayer: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -131,6 +132,7 @@ internal fun PlayerMoreContent(
                 onCleanScreen = onCleanScreen,
                 downloadedCount = downloadedCount,
                 onOpenDownload = onOpenDownload,
+                onOpenSystemPlayer = onOpenSystemPlayer,
                 onCast = onCast,
                 onDismiss = onDismiss,
             )
@@ -173,7 +175,7 @@ private fun MoreMainView(
     isPortrait: Boolean,
     onOpenTimer: () -> Unit,
     onOpenDanmaku: () -> Unit,
-    onSelectAspectMode: (PlayerAspectMode) -> Unit,
+    onSelectAspectMode: (mode: PlayerAspectMode, landscape: Boolean) -> Unit,
     onSelectQuality: (String) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onToggleBackgroundPlayback: () -> Unit,
@@ -182,6 +184,7 @@ private fun MoreMainView(
     onCleanScreen: () -> Unit,
     downloadedCount: Int,
     onOpenDownload: (() -> Unit)?,
+    onOpenSystemPlayer: (() -> Unit)?,
     onCast: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
@@ -355,14 +358,31 @@ private fun MoreMainView(
         }
     }
 
-    MoreSegmentCard("画面比例", state.playerAspectMode.hint) {
+    if (onOpenSystemPlayer != null) {
+        Row(
+            Modifier.fillMaxWidth().testTag("player_more_system_player")
+                .clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.08f))
+                .clickable(role = Role.Button) { onDismiss(); onOpenSystemPlayer() }
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(AppIcons.PlayFilled, null, Modifier.size(18.dp), tint = MoreSheetAccent)
+            Text("系统播放器", Modifier.weight(1f), color = Color.White, fontSize = 13.sp)
+            Text("仅本集 · 切到后台暂停", color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
+            Icon(AppIcons.ChevronRight, null, Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.55f))
+        }
+    }
+
+    val aspectMode = state.playerAspectMode(landscape = !isPortrait)
+    MoreSegmentCard(if (isPortrait) "竖屏画面比例" else "横屏画面比例", aspectMode.hint) {
         PlayerAspectMode.entries.forEach { mode ->
             MoreSegmentItem(
                 text = mode.label,
-                selected = state.playerAspectMode == mode,
+                selected = aspectMode == mode,
                 tag = "player_aspect_${mode.key}",
                 modifier = Modifier.weight(1f),
-                onClick = { onSelectAspectMode(mode) },
+                onClick = { onSelectAspectMode(mode, !isPortrait) },
             )
         }
     }

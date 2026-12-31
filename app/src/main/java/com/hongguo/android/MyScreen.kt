@@ -753,7 +753,7 @@ internal fun SystemSettingsScreen(
                 )
                 SettingsHubRow(
                     title = "存储设置",
-                    subtitle = "查看缓存占用与清理缓存",
+                    subtitle = "本机备份与恢复、查看与清理缓存",
                     pill = cacheBytes?.let(CacheStorage::formatBytes) ?: "计算中…",
                     icon = AppIcons.Storage,
                     iconBg = StatusOkSoft,
@@ -1078,10 +1078,18 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                 )
                 SettingSwitch(
                     title = "视频默认静音",
-                    subtitle = "应用启动后，自动播放和播放页默认关闭声音",
+                    subtitle = "每次启动时静音，点视频顶部的喇叭或按音量加键可开启本次声音",
                     checked = state.defaultMuted,
                     tag = "settings_default_muted",
                     onChange = model::setDefaultMuted,
+                )
+                HorizontalDivider(color = Line.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 16.dp))
+                SettingSwitch(
+                    title = "与其他应用同时播放",
+                    subtitle = "播放视频时不主动抢占音频焦点，其他应用能否继续播放取决于系统和对方设置",
+                    checked = state.playbackOptions.alongsideApps,
+                    tag = "settings_play_alongside_apps",
+                    onChange = { model.setPlaybackOptions(state.playbackOptions.copy(alongsideApps = it)) },
                 )
                 HorizontalDivider(
                     color = Line.copy(alpha = 0.55f),
@@ -1109,17 +1117,16 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     color = Line.copy(alpha = 0.55f),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
-                SettingSwitch(
-                    title = "返回桌面时自动进入画中画",
-                    subtitle = "播放时按主页键或用手势返回桌面，可在小窗中继续观看",
-                    checked = state.autoPictureInPicture,
-                    tag = "settings_auto_pip",
-                    onChange = model::setAutoPictureInPicture,
-                )
-                HorizontalDivider(
-                    color = Line.copy(alpha = 0.55f),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    SettingSwitch(
+                        title = "返回桌面时自动进入画中画",
+                        subtitle = "播放时按主页键或用手势返回桌面，可在小窗中继续观看",
+                        checked = state.autoPictureInPicture,
+                        tag = "settings_auto_pip",
+                        onChange = model::setAutoPictureInPicture,
+                    )
+                    HorizontalDivider(color = Line.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 16.dp))
+                }
                 SettingSwitch(
                     title = "后台播放（息屏听剧）",
                     subtitle = "切出应用或锁屏时继续播放音频，并显示锁屏与通知栏播控",
@@ -1139,11 +1146,64 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 SettingSwitch(
+                    title = "横屏常显时间和电量",
+                    subtitle = "横屏播放时固定在右上角，清屏或锁定播放器后仍可查看",
+                    checked = state.landscapeStatusAlwaysVisible,
+                    tag = "settings_landscape_status_always_visible",
+                    onChange = model::setLandscapeStatusAlwaysVisible,
+                )
+                HorizontalDivider(
+                    color = Line.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                SettingSwitch(
                     title = "竖屏视频模糊背景",
                     subtitle = "按原始比例播放时，用模糊画面填充上下留白，关闭后显示纯黑背景",
                     checked = state.portraitVideoBackdrop,
                     tag = "settings_portrait_video_backdrop",
                     onChange = model::setPortraitVideoBackdrop,
+                )
+            }
+        }
+        Surface(shape = cardShape, color = CardSurface, modifier = Modifier.fillMaxWidth().border(1.dp, Line, cardShape)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val options = state.playbackOptions
+                PlaybackOptionGroup(
+                    title = "视频解码", currentLabel = options.decoder.label,
+                    options = VideoDecoderMode.entries, selected = options.decoder,
+                    labelOf = { it.label }, tagOf = { "settings_decoder_${it.name}" },
+                    onSelect = { model.setPlaybackOptions(options.copy(decoder = it)) },
+                )
+                Text("默认按系统顺序选择。画面卡顿时可试软解，耗电可能增加。首选解码器不可用时自动尝试其他解码器。",
+                    color = Muted, fontSize = 12.sp, lineHeight = 19.sp)
+                PlaybackOptionGroup(
+                    title = "倍速处理", currentLabel = options.speedEngine.label,
+                    options = SpeedEngine.entries, selected = options.speedEngine,
+                    labelOf = { it.label }, tagOf = { "settings_speed_engine_${it.name}" },
+                    onSelect = { model.setPlaybackOptions(options.copy(speedEngine = it)) },
+                )
+                Text("倍速时遇到音画不同步，可切换到系统 AudioTrack 处理音频。解码和倍速处理设置在下次打开视频时生效。",
+                    color = Muted, fontSize = 12.sp, lineHeight = 19.sp)
+            }
+        }
+        Surface(shape = cardShape, color = CardSurface, modifier = Modifier.fillMaxWidth().border(1.dp, Line, cardShape)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlaybackOptionGroup(
+                    title = "首页试看画幅",
+                    currentLabel = state.feedFraming.label,
+                    options = FeedFraming.entries,
+                    selected = state.feedFraming,
+                    labelOf = { it.label },
+                    tagOf = { "settings_feed_framing_${it.key}" },
+                    onSelect = model::setFeedFraming,
+                )
+                Text(
+                    when (state.feedFraming) {
+                        FeedFraming.AUTO -> "竖屏试看时，画面裁剪不超过 12% 才会铺满。"
+                        FeedFraming.FIT -> "保留完整画面，四周可能有黑边。"
+                        FeedFraming.ZOOM -> "等比放大至铺满，可能裁掉部分画面。"
+                    } + "不影响正片播放。",
+                    color = Muted, fontSize = 12.sp, lineHeight = 19.sp,
                 )
             }
         }
@@ -1277,7 +1337,7 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     )
                 }
                 LandscapeGestureDiagram(state.playerGestures, Modifier.align(Alignment.CenterHorizontally))
-                PlaybackGestureOptionGroup(
+                PlaybackOptionGroup(
                     title = "左侧上下滑动",
                     currentLabel = state.playerGestures.leftVertical.label,
                     options = LandscapeVerticalGesture.entries,
@@ -1287,7 +1347,7 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     onSelect = model::setLandscapeLeftGesture,
                 )
                 HorizontalDivider(color = Line.copy(alpha = 0.55f))
-                PlaybackGestureOptionGroup(
+                PlaybackOptionGroup(
                     title = "中间上下滑动",
                     currentLabel = state.playerGestures.middleVertical.label,
                     options = LandscapeVerticalGesture.entries,
@@ -1298,7 +1358,7 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     modifier = Modifier.testTag("settings_gesture_middle"),
                 )
                 HorizontalDivider(color = Line.copy(alpha = 0.55f))
-                PlaybackGestureOptionGroup(
+                PlaybackOptionGroup(
                     title = "右侧上下滑动",
                     currentLabel = state.playerGestures.rightVertical.label,
                     options = LandscapeVerticalGesture.entries,
@@ -1308,7 +1368,7 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     onSelect = model::setLandscapeRightGesture,
                 )
                 HorizontalDivider(color = Line.copy(alpha = 0.55f))
-                PlaybackGestureOptionGroup(
+                PlaybackOptionGroup(
                     title = "横向左右滑动",
                     currentLabel = state.playerGestures.horizontal.label,
                     options = LandscapeHorizontalGesture.entries,
@@ -1365,7 +1425,7 @@ private fun LandscapeGestureDiagram(settings: PlayerGestureSettings, modifier: M
 }
 
 @Composable
-private fun <T> PlaybackGestureOptionGroup(
+private fun <T> PlaybackOptionGroup(
     title: String,
     currentLabel: String,
     options: List<T>,
@@ -1492,6 +1552,7 @@ internal fun StorageSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PageHeader("存储设置", "返回软件设置", "storage_back", onBack)
+        LocalBackupPanel(model.localBackup)
         Surface(
             shape = cardShape,
             color = CardSurface,

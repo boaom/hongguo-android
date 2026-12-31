@@ -17,6 +17,35 @@ import androidx.core.graphics.PathParser
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.round
+import kotlin.random.Random
+
+/** Shuffle each round so sparse comments spread across the band without forming a staircase. */
+internal class DanmakuTracks(private val random: Random = Random.Default) {
+    private var order = IntArray(0)
+    private var cursor = 0
+
+    fun pick(count: Int, available: (Int) -> Boolean): Int? {
+        if (order.size != count) {
+            order = IntArray(count) { it }
+            cursor = count
+        }
+        if (cursor == count) {
+            order.shuffle(random)
+            cursor = 0
+        }
+        // Leave occupied tracks in the pool, so they get priority as soon as they clear.
+        for (index in cursor until count) {
+            val track = order[index]
+            if (!available(track)) continue
+            order[index] = order[cursor]
+            order[cursor++] = track
+            return track
+        }
+        // All unused tracks are occupied. Reuse a free track rather than dropping the comment.
+        for (index in 0 until cursor) if (available(order[index])) return order[index]
+        return null
+    }
+}
 
 /**
  * Lightweight rolling-comment overlay with a smooth VSync-driven render clock and per-item
@@ -51,7 +80,7 @@ internal class DanmakuView(
      * inline emoji icons and optional like badge so [onDraw] blits a single texture per comment.
      */
     private class Active(
-        val danmaku: Danmaku,
+        val danmaku: DisplayDanmaku,
         val text: String,
         val runs: List<Run>,
         val textWidth: Float,
@@ -83,8 +112,11 @@ internal class DanmakuView(
     private var speedProvider: () -> Float = { 1f }
     private var needMore: (Long) -> Unit = {}
     private var lastPumpAt = 0L
-    private var nextTrack = 0
+    private val trackPicker = DanmakuTracks()
+    private var displayedTimeline: DanmakuTimeline? = null
     private var lastEmit = -1L
+    private var playbackStartMs = 0L
+    private var mergeDuplicates = true
     private var renderPosMs = 0.0
     private var renderPosInitialized = false
     private var lastFrameNanos = 0L
@@ -362,6 +394,7 @@ internal class DanmakuView(
         speed: Int,
         effect: Int,
         density: Int = DanmakuPrefs.DENSITY_DEFAULT,
+        mergeDuplicates: Boolean = true,
     ) {
         val oldTextSize = paint.textSize
         val oldEffect = this.effect
@@ -390,6 +423,8 @@ internal class DanmakuView(
         val effectChanged = this.effect != oldEffect
         val speedChanged = newCrossMs != oldCrossMs
         val densityChanged = newLinePitch != linePitch || newGapPx != gapPx
+        val mergeChanged = this.mergeDuplicates != mergeDuplicates
+        this.mergeDuplicates = mergeDuplicates
 
         if (speedChanged && active.isNotEmpty() && width > 0 && oldCrossMs > 0) {
             val pos = currentRenderPos()
@@ -405,11 +440,26 @@ internal class DanmakuView(
         relayout()
 
         when {
+            mergeChanged -> replayVisibleComments()
             sizeChanged -> reseat(currentRenderPos(), remeasure = true)
             effectChanged -> rebuildAllBitmaps()
             densityChanged && active.isNotEmpty() -> reseat(currentRenderPos(), remeasure = false)
         }
         invalidate()
+    }
+
+    /** Reproject the buffered interval immediately, including while paused. Never replay a pre-seek row. */
+    private fun replayVisibleComments() {
+        val source = loader?.timeline ?: return
+        val from = minOf(lastEmit - currentCrossMs, active.minOfOrNull { it.danmaku.original.offsetMs } ?: lastEmit)
+            .coerceAtLeast(playbackStartMs)
+        clearActive()
+        displayedTimeline = source
+        bitmapsBuiltThisFrame = 0
+        for (item in source.between(from, lastEmit, mergeDuplicates)) {
+            emit(item, item.original.offsetMs.toDouble())
+        }
+        dirty = true
     }
 
     /** 重排屏上弹幕：可选按当前字号重新量宽度，然后按从右到左的顺序重新找轨道。 */
@@ -449,9 +499,8 @@ internal class DanmakuView(
         bitmapsBuiltThisFrame = 0
         for (i in 0 until kept.size) {
             val item = kept[i]
-            val track = (0 until tracks).firstOrNull { candidate ->
-                active.none { it.track == candidate && overlaps(it, item, position) }
-            }
+            fun available(candidate: Int) = active.none { it.track == candidate && overlaps(it, item, position) }
+            val track = item.track.takeIf { it < tracks && available(it) } ?: trackPicker.pick(tracks, ::available)
             if (track != null) {
                 item.track = track
                 active.add(item)
@@ -503,6 +552,7 @@ internal class DanmakuView(
         speedProvider = playbackSpeed
         this.needMore = needMore
         val start = position().coerceAtLeast(0L)
+        playbackStartMs = start
         lastEmit = start
         renderPosMs = start.toDouble()
         renderPosInitialized = true
@@ -540,6 +590,7 @@ internal class DanmakuView(
         removeCallbacks(frame)
         emojiPack.removeListener(emojiPackListener)
         loader = null
+        displayedTimeline = null
         needMore = {}
         playingProvider = { true }
         speedProvider = { 1f }
@@ -559,10 +610,23 @@ internal class DanmakuView(
         super.onDetachedFromWindow()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // AndroidView may temporarily detach without a new bind (e.g. a retained pager page).
+        if (!running && loader != null) {
+            running = true
+            displayedTimeline = null
+            lastFrameNanos = 0L
+            emojiPack.addListener(emojiPackListener)
+            postOnAnimation(frame)
+        }
+    }
+
     /** Playback jumped; comments on screen belong to the old position. */
     fun seekTo(positionMs: Long) {
         clearActive()
         val pos = positionMs.coerceAtLeast(0L)
+        playbackStartMs = pos
         lastEmit = pos
         renderPosMs = pos.toDouble()
         renderPosInitialized = true
@@ -635,6 +699,7 @@ internal class DanmakuView(
             val isSeek = playerPos < lastEmit - SEEK_TOLERANCE_MS || playerPos - lastEmit > SEEK_FORWARD_MS
             if (isSeek) {
                 clearActive()
+                playbackStartMs = playerPos
                 lastEmit = playerPos
             }
             renderPosMs = playerPos.toDouble()
@@ -661,8 +726,25 @@ internal class DanmakuView(
 
         val emitPos = renderPosMs.toLong().coerceAtLeast(0L)
         if (lastEmit < 0L) lastEmit = emitPos
+        val timeline = loader.timeline
+        if (timeline !== displayedTimeline) {
+            // A page may arrive after the clock has passed its offsets, even while paused.
+            // Reconcile only rows that could still be visible; keep other flights in place.
+            val from = maxOf(playbackStartMs, emitPos - currentCrossMs)
+            val previous = displayedTimeline?.between(from, lastEmit, mergeDuplicates).orEmpty()
+            val current = timeline.between(from, lastEmit, mergeDuplicates)
+            if (previous != current) {
+                val removed = previous.toSet() - current.toSet()
+                for (i in active.size - 1 downTo 0) {
+                    if (active[i].danmaku in removed) active.removeAt(i).recycleBitmap()
+                }
+                for (item in current) if (item !in previous) emit(item, renderPosMs)
+                dirty = true
+            }
+            displayedTimeline = timeline
+        }
         if (emitPos > lastEmit) {
-            val incoming = loader.between(lastEmit, emitPos)
+            val incoming = timeline.between(lastEmit, emitPos, mergeDuplicates)
             for (i in 0 until incoming.size) emit(incoming[i], renderPosMs)
             lastEmit = emitPos
             if (incoming.isNotEmpty()) dirty = true
@@ -703,54 +785,25 @@ internal class DanmakuView(
         }
     }
 
-    private fun emit(comment: Danmaku, position: Double) {
+    private fun emit(item: DisplayDanmaku, position: Double) {
         if (pxPerMs <= 0f) return
+        val comment = item.original
         if (blocked(comment.text)) return
         val text = DanmakuEmoji.display(comment.text)
-        val (runs, textWidth) = buildRuns(comment.text)
+        val (runs, textWidth) = buildRuns(item.text)
         val badge = DanmakuBadge.label(comment.diggCount)
         val badgeLayout = badge?.let(::badgeMetrics)
         val totalWidth = textWidth + badgeTotalWidth(badgeLayout)
-        val widthF = width.toFloat()
-        for (offset in 0 until tracks) {
-            val track = (nextTrack + offset) % tracks
-            var rightmost: Active? = null
-            var rightmostX = Float.NEGATIVE_INFINITY
-            for (i in 0 until active.size) {
-                val candidate = active[i]
-                if (candidate.track == track) {
-                    val cx = x(candidate, position)
-                    if (cx > rightmostX) {
-                        rightmostX = cx
-                        rightmost = candidate
-                    }
-                }
-            }
-            if (rightmost == null || rightmostX + rightmost.width < widthF - gapPx) {
-                // Anchor entering comments smoothly at the current render clock (clamped close to offset)
-                // so a slight polling delay never makes a comment pop in mid-screen.
-                val anchor = if (abs(position - comment.offsetMs.toDouble()) <= 120.0) {
-                    comment.offsetMs.toDouble()
-                } else {
-                    position
-                }
-                val item = Active(
-                    danmaku = comment,
-                    text = text,
-                    runs = runs,
-                    textWidth = textWidth,
-                    width = totalWidth,
-                    badge = badge,
-                    badgeLayout = badgeLayout,
-                    track = track,
-                    anchorMs = anchor,
-                )
-                active.add(item)
-                buildItemBitmapWithinBudget(item)
-                nextTrack = (track + 1) % tracks
-                return
-            }
-        }
+        val flight = Active(
+            danmaku = item, text = text, runs = runs, textWidth = textWidth, width = totalWidth,
+            badge = badge, badgeLayout = badgeLayout, track = 0, anchorMs = comment.offsetMs.toDouble(),
+        )
+        // Late arrivals can start between two existing comments, not just at the right edge.
+        flight.track = trackPicker.pick(tracks) { track ->
+            active.none { it.track == track && overlaps(it, flight, position) }
+        } ?: return
+        active.add(flight)
+        buildItemBitmapWithinBudget(flight)
     }
 
     override fun onDraw(canvas: Canvas) {

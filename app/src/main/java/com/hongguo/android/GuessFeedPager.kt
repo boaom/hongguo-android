@@ -70,8 +70,6 @@ internal class GuessFeedPager(
     private var served = 0
     private var restored = false
     private var showedCards = false
-    var repeatedFirstPage: List<DramaCard> = emptyList()
-        private set
     var canRetryEmptyPage = false
         private set
 
@@ -137,7 +135,7 @@ internal class GuessFeedPager(
                     history?.let { withContext(Dispatchers.IO) { if (isCurrentOwner()) it.remember(historyKey, pageSeen.toList()) } }
                     continue
                 }
-                val canRecycle = !showedCards && fallbackPool.isNotEmpty() && (fallbackOldestOnEmpty || tab != GuessTab.RECOMMEND)
+                val canRecycle = !showedCards && fallbackPool.isNotEmpty() && fallbackOldestOnEmpty
                 if (cards.isEmpty() && !continuingEmpty && !canRecycle) throw failure
                 saveCheckpoint = false
                 break
@@ -167,21 +165,15 @@ internal class GuessFeedPager(
                 restartedFromResumed = true
             }
         }
-        var reserve = emptyList<GuessCard>()
-        if (cards.isEmpty() && !showedCards && fallbackPool.isNotEmpty()) {
+        if (fallbackOldestOnEmpty && cards.isEmpty() && !showedCards && fallbackPool.isNotEmpty()) {
             val order = pageSeen.withIndex().associate { (index, id) -> id to index }
             val recycled = fallbackPool.values.sortedBy { order[it.series.id] ?: Int.MAX_VALUE }.take(TARGET)
-            if (fallbackOldestOnEmpty) {
-                cards += recycled
-                for (item in recycled) {
-                    pageSeen.remove(item.series.id)
-                    pageSeen.add(item.series.id)
-                }
-                while (pageSeen.size > SEEN_LIMIT) pageSeen.remove(pageSeen.first())
-            } else if (tab != GuessTab.RECOMMEND) {
-                // Let the catalogue try to find fresh works before rotating these candidates.
-                reserve = recycled
+            cards += recycled
+            for (item in recycled) {
+                pageSeen.remove(item.series.id)
+                pageSeen.add(item.series.id)
             }
+            while (pageSeen.size > SEEN_LIMIT) pageSeen.remove(pageSeen.first())
         }
         val checkpoint = if (saveCheckpoint && tab == GuessTab.RECOMMEND) cursor.checkpoint() else null
         history?.let { store ->
@@ -201,7 +193,6 @@ internal class GuessFeedPager(
         if (cards.isNotEmpty()) showedCards = true
         val items = cards.map { toCard(it) }
         items.mapTo(delivered) { it.id }
-        repeatedFirstPage = reserve.map { toCard(it) }
         while (unexposed.size > SEEN_LIMIT) unexposed.remove(unexposed.keys.first())
         canRetryEmptyPage = cards.isEmpty() && cursor.hasProgress && cursor.offset <= MAX_OFFSET
         return DramaPage(items, cards.isNotEmpty() && cursor.offset <= MAX_OFFSET, served)
@@ -210,7 +201,7 @@ internal class GuessFeedPager(
     private fun toCard(item: GuessCard): DramaCard {
         item.impression?.takeIf { it.groupId.isNotBlank() }?.let { unexposed[item.series.id] = it }
         return DramaCard(item.series.id, item.series.title, item.series.cover, item.episodeCount,
-            item.series.description, item.firstEpisodeVid)
+            item.series.description, item.firstEpisodeVid, studio = item.studio)
     }
 
     companion object {

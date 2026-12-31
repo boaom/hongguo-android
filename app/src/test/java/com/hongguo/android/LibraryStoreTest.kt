@@ -69,6 +69,26 @@ class LibraryStoreTest {
         assertEquals(1, preferences.writes)
     }
 
+    @Test fun nearFullLibraryDropsOlderMarksBeforeLosingAnyCheckpoint() {
+        val earlier = (1..512).map { it.toString().padStart(128, '0') }
+        fun row(index: Int, ids: List<String>) = LibraryEntry(
+            DramaCard("s$index", "测试", "", 520, ""), "current", 519, 42, previousEpisodeIds = ids)
+        val rows = (1..62).map { row(it, earlier) }
+        val initial = LibrarySnapshot(history = rows + row(63, emptyList()))
+        val remaining = LibraryCodec.MAX_JSON_CHARS - LibraryCodec.encode(initial).length
+        val filled = initial.copy(history = rows + row(63, earlier.take((remaining - 200) / 131)))
+        val prefs = Preferences(LibraryCodec.encode(filled))
+        val library = LibraryStore(prefs)
+        assertNull(library.state.value.storageError)
+        library.recordPlayback(DramaCard("new", "标题", "", 10, "x".repeat(4000)), "first", 1, 25)
+        val reopened = LibraryStore(prefs).state.value
+        assertNull(reopened.storageError)
+        assertEquals(64, reopened.history.size)
+        assertEquals("new", reopened.history.first().card.id)
+        assertEquals(42, reopened.history[1].positionMs)
+        assertEquals(earlier.take(256), reopened.history[1].previousEpisodeIds)
+    }
+
     @Test fun failedReloadPreservesTheLastSuccessfullyReadLists() {
         val entry = LibraryEntry(DramaCard("1", "测试", "", 5, ""))
         val preferences = Preferences(LibraryCodec.encode(LibrarySnapshot(favorites = listOf(entry))))
@@ -106,5 +126,27 @@ class LibraryStoreTest {
         assertTrue(deferred.state.value.favorites.isEmpty())
         deferred.toggleFavorite(DramaCard("2", "新剧", "", 20, ""))
         assertEquals(setOf("1", "2"), deferred.state.value.favorites.map { it.card.id }.toSet())
+    }
+
+    @Test fun backupReadsAndWritesOnlyDeviceDataAndRejectsDamagedStores() {
+        val guest = LibraryEntry(DramaCard("1", "本机", "", 3, ""), "5", 2, 3000)
+        val snapshot = LibrarySnapshot(listOf(guest), listOf(guest))
+        val prefs = Preferences(null)
+        val device = LibraryStore(prefs, loadImmediately = false)
+        val account = device.forHistoryOwner("a")
+        account.recordPlayback(guest.card, "6", 3, 500)
+        val signedInHistory = account.state.value
+        assertEquals(LibrarySnapshot(), device.deviceForBackup())
+        assertThrows(IllegalStateException::class.java) { account.deviceForBackup() }
+        assertThrows(IllegalStateException::class.java) { account.restoreMissing(snapshot) }
+        assertEquals(1 to 1, device.restoreMissing(snapshot))
+        assertEquals(snapshot, LibraryStore(prefs).deviceForBackup())
+        val writes = prefs.writes
+        assertEquals(0 to 0, device.restoreMissing(snapshot))
+        assertEquals(writes, prefs.writes)
+        assertEquals(signedInHistory, LibraryStore(prefs).forHistoryOwner("a").state.value)
+        val damaged = LibraryStore(Preferences("{oops"))
+        assertThrows(IllegalStateException::class.java) { damaged.deviceForBackup() }
+        assertThrows(IllegalStateException::class.java) { damaged.restoreMissing(snapshot) }
     }
 }

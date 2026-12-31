@@ -74,9 +74,10 @@ internal fun createVideoPlayer(
     context: Context,
     loadControl: DefaultLoadControl,
     audioTrackProvider: DefaultAudioSink.AudioTrackProvider = DefaultAudioSink.AudioTrackProvider.DEFAULT,
+    options: PlaybackOptions = PlaybackOptions.read(context.getSharedPreferences(ThemePreferences.FILE, Context.MODE_PRIVATE)),
 ): ExoPlayer {
     val app = context.applicationContext
-    // Keep Media3's PCM conversion and Sonic speed control. Each sink owns its gain history,
+    // Both speed engines keep Media3's PCM conversion. Each sink owns its gain history,
     // including when the same player moves from a preview to the episode screen.
     val renderers = object : DefaultRenderersFactory(app) {
         override fun buildAudioSink(
@@ -91,6 +92,8 @@ internal fun createVideoPlayer(
             audioTrackProvider,
         )
     }.setEnableDecoderFallback(true)
+        .setMediaCodecSelector(options.decoder.selector())
+        .setEnableAudioTrackPlaybackParams(options.speedEngine == SpeedEngine.SYSTEM)
     val audioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -98,7 +101,7 @@ internal fun createVideoPlayer(
         .build()
     return ExoPlayer.Builder(app, renderers)
         .setLoadControl(loadControl)
-        .setAudioAttributes(audioAttributes, true)
+        .setAudioAttributes(audioAttributes, !options.alongsideApps)
         .setHandleAudioBecomingNoisy(true)
         .build()
 }
@@ -412,6 +415,7 @@ internal fun rememberVideoPlayback(
     val latestWantedPlaying = rememberUpdatedState(wantedPlaying)
     val updateWantedPlaying = rememberUpdatedState<(Boolean) -> Unit> { wantedPlaying = it }
     val latestSpeed = rememberUpdatedState(playbackSpeed)
+    val latestMuted = rememberUpdatedState(defaultMuted)
     val latestEnabled = rememberUpdatedState(enabled)
     val latestKeepAlive = rememberUpdatedState(keepAliveInBackground)
     val latestSeeking = rememberUpdatedState(seeking)
@@ -568,7 +572,7 @@ internal fun rememberVideoPlayback(
                     .setTargetBufferBytes(16 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(true).build())
                 created = active
-                active.volume = if (defaultMuted) 0f else 1f
+                active.volume = if (latestMuted.value) 0f else 1f
                 if (transferred != null) {
                     val slot = transferred.slot
                     slots.current = ActiveMediaSlot(video, slot.handle, slot.pinnedPath, slot.sourceMediaId)
@@ -643,9 +647,6 @@ internal fun rememberVideoPlayback(
                         val slot = slots.current ?: return
                         updateSnapshot(active)
                         if (slots.gestureHold) return
-                        if (!isPlaying && active.playbackState != Player.STATE_ENDED)
-                            model.savePosition(slot.video.episodeId, active.currentPosition, slot.video.requestId,
-                                active.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: slots.currentDurationMs, force = true)
                         if (active.playbackState == Player.STATE_READY) model.onPlaybackStatus(slot.video.episodeId, slot.video.requestId,
                             if (isPlaying) "正在播放" else "已暂停")
                     }
@@ -654,6 +655,9 @@ internal fun rememberVideoPlayback(
                         if (!isCurrent(active)) return
                         val slot = slots.current ?: return
                         if (slots.gestureHold) { updateSnapshot(active); return }
+                        // Buffering (especially at high speed) also sets isPlaying=false. Only a
+                        // pause intent should bypass progress throttling, even if already buffering.
+                        if (!playWhenReady && active.playbackState != Player.STATE_ENDED) saveCurrentSlotPosition(active)
                         updateWantedPlaying.value(playWhenReady)
                         updateSnapshot(active)
                         model.onPlaybackStatus(slot.video.episodeId, slot.video.requestId,

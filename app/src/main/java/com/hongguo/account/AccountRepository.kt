@@ -7,6 +7,8 @@ import com.hongguo.account.protocol.AccountProtocolException
 import com.hongguo.account.protocol.AccountVerificationStage
 import com.hongguo.account.protocol.CloudAccountClient
 import com.hongguo.account.protocol.CloudFavorite
+import com.hongguo.account.protocol.FavoriteFolder
+import com.hongguo.account.protocol.FollowingProtocol
 import com.hongguo.account.protocol.CloudLike
 import com.hongguo.account.protocol.CloudStats
 import com.hongguo.account.protocol.CloudProfile
@@ -49,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -60,6 +63,7 @@ internal interface AccountGateway {
     fun profile(credentials: AccountCredentials, onWebsite: (WebsiteProfile) -> Unit = {}): CloudProfile
     fun history(credentials: AccountCredentials): List<CloudProgress>
     fun favorites(credentials: AccountCredentials): List<CloudFavorite>
+    fun favoriteFolders(credentials: AccountCredentials, ownerId: String, shelf: List<CloudFavorite>): List<FavoriteFolder> = emptyList()
     /** Lightweight shelf check used before/after favorite writes; defaults to [favorites] for test doubles. */
     fun favoriteShelf(credentials: AccountCredentials): List<CloudFavorite> = favorites(credentials)
     fun reservations(credentials: AccountCredentials, online: Boolean): List<CloudReservation>
@@ -69,6 +73,8 @@ internal interface AccountGateway {
     fun likes(credentials: AccountCredentials): List<CloudLike>
     fun stats(credentials: AccountCredentials): CloudStats
     fun setFavorite(credentials: AccountCredentials, id: String, add: Boolean)
+    fun isFollowing(credentials: AccountCredentials, id: String, beforeExecute: () -> Unit): Boolean
+    fun setFollowing(credentials: AccountCredentials, id: String, add: Boolean, beforeExecute: () -> Unit)
     fun reserve(credentials: AccountCredentials, work: RelatedWork)
     fun cancelReservation(credentials: AccountCredentials, reservation: CloudReservation, origin: ReservationOrigin)
     fun upload(credentials: AccountCredentials, progress: CloudProgress, episodeCount: Int)
@@ -97,6 +103,8 @@ private class LiveAccountGateway(http: OkHttpClient) : AccountGateway {
     override fun profile(credentials: AccountCredentials, onWebsite: (WebsiteProfile) -> Unit) = client.profile(credentials, onWebsite)
     override fun history(credentials: AccountCredentials) = client.history(credentials)
     override fun favorites(credentials: AccountCredentials) = client.favorites(credentials)
+    override fun favoriteFolders(credentials: AccountCredentials, ownerId: String, shelf: List<CloudFavorite>) =
+        client.favoriteFolders(credentials, ownerId, shelf)
     override fun favoriteShelf(credentials: AccountCredentials) = client.favoriteShelf(credentials)
     override fun reservations(credentials: AccountCredentials, online: Boolean) = client.reservations(credentials, online)
     override fun reservationsForConfirmation(credentials: AccountCredentials, online: Boolean) =
@@ -105,6 +113,10 @@ private class LiveAccountGateway(http: OkHttpClient) : AccountGateway {
     override fun likes(credentials: AccountCredentials) = client.likes(credentials)
     override fun stats(credentials: AccountCredentials) = client.stats(credentials)
     override fun setFavorite(credentials: AccountCredentials, id: String, add: Boolean) = client.setFavorite(credentials, id, add)
+    override fun isFollowing(credentials: AccountCredentials, id: String, beforeExecute: () -> Unit) =
+        client.isFollowing(credentials, id, beforeExecute)
+    override fun setFollowing(credentials: AccountCredentials, id: String, add: Boolean, beforeExecute: () -> Unit) =
+        client.setFollowing(credentials, id, add, beforeExecute)
     override fun reserve(credentials: AccountCredentials, work: RelatedWork) = client.reserve(credentials, work)
     override fun cancelReservation(credentials: AccountCredentials, reservation: CloudReservation, origin: ReservationOrigin) =
         client.cancelReservation(credentials, reservation, origin)
@@ -283,11 +295,13 @@ class AccountRepository internal constructor(
             val loaded = try {
                 loadWithRetry()
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
+            catch (error: Exception) {
+                val stage = (error as? AccountReadFailure)?.stage ?: AccountReadStage.FILE
                 synchronized(lock) {
                     if (generation == g) mutableState.value = AccountState(
                         sessionStatus = AccountSessionStatus.NEEDS_VERIFICATION, localReadFailed = true,
-                        message = "暂时无法读取本机账号，已保留原有登录资料，请重试")
+                        loginDiagnostic = "ACCOUNT_LOCAL_${stage.name}",
+                        message = "${stage.hint}，已保留原有登录资料，请稍后重试")
                 }
                 return@launch
             }
@@ -309,10 +323,19 @@ class AccountRepository internal constructor(
     }
 
     private suspend fun loadWithRetry(): AccountDisk {
-        for (backoff in longArrayOf(250, 750)) {
+        for (backoff in longArrayOf(250, 750, 2_000)) {
             try { return runInterruptible(io) { persistence.load() } }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { delay(backoff) }
+            catch (error: Exception) {
+                val stage = (error as? AccountReadFailure)?.stage
+                if (stage == AccountReadStage.CONTENT) throw error
+                // A cold Keystore may expose only the shared key on the first read. Reopen
+                // once, still requiring full authentication before any use of the snapshot.
+                if (stage == AccountReadStage.INTEGRITY && backoff != 250L) throw error
+                // A cold TV's Keystore can still be starting after the ordinary one-second retry.
+                if (backoff == 2_000L && stage != AccountReadStage.KEYSTORE) throw error
+                delay(backoff)
+            }
         }
         return runInterruptible(io) { persistence.load() }
     }
@@ -325,11 +348,15 @@ class AccountRepository internal constructor(
         // Keep the actual shelf and the write guard intact. A local choice only affects this account's display.
         val visible = if (c.hiddenFavoriteIds.isEmpty()) c.favorites else c.favorites.filterNot { it.card.id in c.hiddenFavoriteIds }
         mutableState.value = state.copy(profile = disk.profile, history = c.history, favorites = visible, likes = c.likes,
+            favoriteFolders = c.favoriteFolders,
+            pendingFollowing = c.pendingFollowing,
+            followingStatus = if (state.profile?.id == disk.profile?.id) state.followingStatus else emptyMap(),
             reservations = c.reservations, reservationOnlineIds = c.reservationOnlineIds,
             reservationReleaseTexts = c.reservationReleaseTexts, syncEnabled = c.syncEnabled,
             hiddenFavoriteIds = c.hiddenFavoriteIds, favoriteUncertainIds = c.favoriteAttempts.keys - c.hiddenFavoriteIds,
             favoriteRemovalIssue = state.favoriteRemovalIssue?.takeIf { issue -> visible.any { it.card.id == issue.seriesId } },
-            pendingProgressCount = c.pending.size, lastSyncAt = c.lastSyncAt)
+            pendingProgressCount = c.pending.size, lastSyncAt = c.lastSyncAt,
+            progressUploadError = state.progressUploadError.takeIf { c.pending.isNotEmpty() && state.profile?.id == disk.profile?.id })
     }
     private fun saveLocked(next: AccountDisk): Boolean = try {
         persistence.save(next)
@@ -359,7 +386,8 @@ class AccountRepository internal constructor(
         episodeComments.cancelAll()
         mutableState.value = mutableState.value.copy(busy = false, waitingForNetwork = false, qrBytes = null, qrExpiresAt = 0, qrRemainingSeconds = 0,
             phoneStep = PhoneStep.IDLE, phoneMasked = "", favoriteBusyIds = emptySet(), favoriteRemovalIssue = null,
-            reservationBusyIds = emptySet(), reservationItemIds = emptyMap(), reservationResult = null)
+            reservationBusyIds = emptySet(), reservationItemIds = emptyMap(), reservationResult = null,
+            followingStatus = emptyMap())
     }
 
     /** A canceled scan, verification or old player can never restore a superseded account. */
@@ -620,7 +648,7 @@ class AccountRepository internal constructor(
                 refreshJob?.cancel()
                 refreshJob = scope.launch(io) {
                     refreshLists(g, credentials)
-                    if (current(g)) scheduleProgress(true)
+                    if (current(g)) scheduleProgress(true, manual = true)
                 }
             }
             AccountSessionStatus.RESTORING, AccountSessionStatus.SIGNED_OUT -> Unit
@@ -632,6 +660,7 @@ class AccountRepository internal constructor(
         if (!current(g)) return
         state { it.copy(busy = true) }
         var anySuccess = false
+        var folderRead: Pair<Long, List<CloudFavorite>>? = null
         for (section in AccountSection.entries) {
             if (!current(g)) return
             try {
@@ -652,11 +681,16 @@ class AccountRepository internal constructor(
                     }
                     AccountSection.FAVORITES -> {
                         val readRevision = synchronized(lock) { favoriteRevision }
-                        val rows = runInterruptible(io) { gateway.favorites(credentials) }.map(::favoriteEntry)
+                        val shelf = runInterruptible(io) { gateway.favorites(credentials) }
+                        val rows = shelf.map(::favoriteEntry)
                         synchronized(lock) {
                             // A list read started before/during a confirmed write must not restore the old shelf.
                             if (generation == g && favoriteRevision == readRevision && mutableState.value.favoriteBusyIds.isEmpty()) {
-                                cacheChange(g) { it.copy(favorites = normalizeFavorites(rows, it.favorites)) }
+                                val saved = cacheChange(g) { cache ->
+                                    val normalized = normalizeFavorites(rows, cache.favorites)
+                                    cache.copy(favorites = normalized, favoriteFolders = cache.favoriteFolders.onShelf(normalized))
+                                }
+                                if (saved) folderRead = readRevision to shelf
                             }
                         }
                         if (current(g)) state { it.copy(favoritesError = null) }
@@ -694,11 +728,37 @@ class AccountRepository internal constructor(
         val stats = try { runInterruptible(io) { gateway.stats(credentials) } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
+        // Publish all regular lists before the optional directory request. A delayed result
+        // cannot repopulate an old account or overwrite a newer confirmed favorite change.
+        folderRead?.let { (revision, shelf) ->
+            fun stillCurrent() = generation == g && favoriteRevision == revision && mutableState.value.favoriteBusyIds.isEmpty()
+            val owner = synchronized(lock) { disk.profile?.id?.takeIf { stillCurrent() } } ?: return@let
+            val folders = try { runInterruptible(io) { gateway.favoriteFolders(credentials, owner, shelf) } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            synchronized(lock) {
+                if (stillCurrent()) {
+                    val cache = cacheLocked()
+                    val previous = cache.favoriteFolders.associateBy { it.id }
+                    val next = folders?.map { row ->
+                        if (!row.detailUnavailable) row
+                        else row.copy(seriesIds = row.seriesIds + previous[row.id]?.seriesIds.orEmpty())
+                    }?.onShelf(cache.favorites)
+                    val saved = next != null && (next == cache.favoriteFolders || cacheChange(g) { it.copy(favoriteFolders = next) })
+                    state { it.copy(foldersUnavailable = !saved) }
+                }
+            }
+        }
         if (current(g)) {
             if (stats != null) state { it.copy(stats = stats) }
             if (anySuccess) cacheChange(g) { it.copy(lastSyncAt = now()) }
             state { it.copy(busy = false) }
         }
+    }
+
+    private fun List<FavoriteFolder>.onShelf(shelf: List<LibraryEntry>): List<FavoriteFolder> {
+        val ids = shelf.mapTo(hashSetOf()) { it.card.id }
+        return map { it.copy(seriesIds = it.seriesIds.intersect(ids), partial = it.partial || !ids.containsAll(it.seriesIds)) }
     }
 
     fun selectSection(section: AccountSection) = state { it.copy(selectedSection = section) }
@@ -714,16 +774,16 @@ class AccountRepository internal constructor(
     }
 
     fun setSyncEnabled(enabled: Boolean) {
-        val g = synchronized(lock) {
+        synchronized(lock) {
             if (mutableState.value.sessionStatus != AccountSessionStatus.LOGGED_IN) return
             if (cacheLocked().syncEnabled == enabled) return
-            generation
+            // Enabling starts with future first-frame observations only, never an import of guest history.
+            if (!cacheChange(generation) { it.copy(syncEnabled = enabled, pending = emptyMap()) }) return
+            progressTaskId++
+            progressJob?.cancel(); progressJob = null; progressWriting = false
+            lastUploaded.clear(); lastObserved.clear(); lastProgressUploadAt = 0
+            state { it.copy(message = if (enabled) "已开启：只上报此后实际播放的进度，本机游客记录不会上传" else "已关闭播放进度上报，未发送的进度已移除") }
         }
-        // Enabling starts with future first-frame observations only, never an import of guest history.
-        if (!cacheChange(g) { it.copy(syncEnabled = enabled, pending = emptyMap()) }) return
-        progressJob?.cancel(); progressJob = null
-        lastUploaded.clear(); lastObserved.clear()
-        state { it.copy(message = if (enabled) "已开启：只上报此后实际播放的进度，本机游客记录不会上传" else "已关闭播放进度上报，未发送的进度已移除") }
     }
 
     internal fun verifyFavoriteAccount() {
@@ -757,6 +817,19 @@ class AccountRepository internal constructor(
         }
     }
 
+    /** Keep the directory, but forget membership once the shelf confirms a removal. A later
+     * re-add does not imply the old grouping. Compare before the local 200-entry limit. */
+    private fun AccountCache.withCheckedShelf(
+        rows: List<LibraryEntry>, selected: DramaCard? = null, restoredAt: Long? = null,
+    ): AccountCache {
+        val normalized = normalizeFavorites(rows, favorites, selected, restoredAt)
+        if (favoriteFolders.isEmpty()) return copy(favorites = normalized)
+        val ids = rows.mapTo(hashSetOf()) { it.card.id }
+        return copy(favorites = normalized, favoriteFolders = favoriteFolders.map { folder ->
+            folder.copy(seriesIds = folder.seriesIds.intersect(ids))
+        })
+    }
+
     fun setFavorite(card: DramaCard, add: Boolean, expectedOwner: String? = ownerKey) {
         val g: Long
         val credentials: AccountCredentials
@@ -779,8 +852,7 @@ class AccountRepository internal constructor(
                 // An explicit re-add first reconciles the old removal. If the server still has it, no write is needed.
                 if (!cacheChange(g) { cache ->
                     val restoring = add && card.id in cache.hiddenFavoriteIds
-                    val shelf = cache.copy(favorites = normalizeFavorites(before, cache.favorites, card,
-                        restoredAt = if (restoring) now() else null))
+                    val shelf = cache.withCheckedShelf(before, card, restoredAt = if (restoring) now() else null)
                     if (restoring) shelf.copy(
                         hiddenFavoriteIds = cache.hiddenFavoriteIds - card.id, favoriteAttempts = cache.favoriteAttempts - card.id,
                     ) else shelf
@@ -804,10 +876,10 @@ class AccountRepository internal constructor(
                     if (!current(g)) return@launch
                 }
                 if (after.any { it.card.id == card.id } == add) {
-                    if (!cacheChange(g) { it.copy(favorites = normalizeFavorites(after, it.favorites, card), favoriteAttempts = it.favoriteAttempts - card.id) }) return@launch
+                    if (!cacheChange(g) { it.withCheckedShelf(after, card).copy(favoriteAttempts = it.favoriteAttempts - card.id) }) return@launch
                     state { it.copy(message = if (add) "已收藏" else "已取消收藏") }
                 } else {
-                    if (!cacheChange(g) { it.copy(favorites = normalizeFavorites(after, it.favorites, card)) }) return@launch
+                    if (!cacheChange(g) { it.withCheckedShelf(after, card) }) return@launch
                     reportFavoriteFailure(g, card.id, !add, if (add) "云端未确认本次收藏变化，请点击「核对」刷新状态。不会自动重试。"
                         else "已提交取消请求，云端仍显示已收藏。")
                 }
@@ -994,7 +1066,7 @@ class AccountRepository internal constructor(
                 val rows = runInterruptible(io) { gateway.favoriteShelf(pair.second) }.map(::favoriteEntry)
                 if (!current(pair.first)) return@launch
                 val added = rows.any { it.card.id == seriesId }
-                if (!cacheChange(pair.first) { it.copy(favorites = normalizeFavorites(rows, it.favorites), favoriteAttempts = it.favoriteAttempts - seriesId) }) return@launch
+                if (!cacheChange(pair.first) { it.withCheckedShelf(rows).copy(favoriteAttempts = it.favoriteAttempts - seriesId) }) return@launch
                 if (removing && added) {
                     reportFavoriteFailure(pair.first, seriesId, true, "已核对，云端仍收藏着这部剧。")
                 } else {
@@ -1022,10 +1094,110 @@ class AccountRepository internal constructor(
         }
     }
 
+    /**
+     * A passive read never imports or uploads local follows. A pending intent may only be
+     * checked against the account. Confirmed explicit actions return the new local state.
+     */
+    internal suspend fun syncFollowing(id: String, target: Boolean?, owner: String): Boolean? {
+        val credentials: AccountCredentials
+        val g: Long
+        val pending: Boolean?
+        synchronized(lock) {
+            if (ownerKey != owner || !FollowingProtocol.supports(id)) return null
+            credentials = disk.credentials ?: return null
+            val previous = mutableState.value.followingStatus[id] ?: FollowingStatus()
+            if (previous.busy) return null
+            g = generation
+            pending = cacheLocked().pendingFollowing[id]
+            showFollowingStatus(id, previous.copy(busy = true, message = null))
+        }
+        val task = currentCoroutineContext()
+        // Called again on every page and after signing, when cancelAll can see the active call.
+        fun checkSession() {
+            task.ensureActive()
+            synchronized(lock) {
+                if (generation != g || ownerKey != owner) throw CancellationException("账号已变化")
+            }
+        }
+        fun saveIntent(value: Boolean?): Boolean = synchronized(lock) {
+            checkSession()
+            cacheChange(g) { cache ->
+                val next = if (value == null) cache.pendingFollowing - id else cache.pendingFollowing + (id to value)
+                cache.copy(pendingFollowing = next)
+            }
+        }
+        var observed: Boolean? = null
+        var message: String? = null
+        try {
+            return withContext(io) {
+                fun read(): Boolean {
+                    checkSession()
+                    val followed = gateway.isFollowing(credentials, id, ::checkSession)
+                    checkSession()
+                    observed = followed
+                    return followed
+                }
+                val before = read()
+                val desired = pending ?: target ?: return@withContext null
+                if (pending == null && before == desired) return@withContext desired
+                if (pending == null) {
+                    if (!saveIntent(desired)) {
+                        message = "本机记录保存失败，未提交追更操作"
+                        return@withContext null
+                    }
+                    try {
+                        gateway.setFollowing(credentials, id, desired, ::checkSession)
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) {
+                        if (requiresLogin(error)) throw error
+                        if (error is AccountProtocolException && error.businessRefusal) {
+                            message = if (saveIntent(null)) "账号追更操作被拒绝（错误码 ${error.errorCode}）"
+                                else "账号追更操作被拒绝，待核对记录未清除"
+                            return@withContext null
+                        }
+                        // If the response was lost, read back instead of resending.
+                    }
+                    read()
+                }
+                if (observed != desired) {
+                    message = if (desired) "账号仍未确认追更" else "账号仍未确认取消追更"
+                    return@withContext null
+                }
+                if (!saveIntent(null)) message = "账号追更已核对，本机记录保存失败"
+                desired
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            if (requiresLogin(error)) invalidate(g)
+            else message = if (id in mutableState.value.pendingFollowing) "账号追更结果待核对" else "暂时无法读取账号追更"
+            return null
+        } finally {
+            synchronized(lock) {
+                if (generation == g && ownerKey == owner) showFollowingStatus(id, FollowingStatus(observed, message = message))
+            }
+        }
+    }
+
+    private fun showFollowingStatus(id: String, status: FollowingStatus) = state {
+        it.copy(followingStatus = it.followingStatus + (id to status))
+    }
+
+    /** Explicitly releasing a local guard never cancels or repeats a cloud action. */
+    internal fun discardFollowingCheck(id: String, owner: String) {
+        scope.launch(io) {
+            synchronized(lock) {
+                val status = mutableState.value.followingStatus[id] ?: FollowingStatus()
+                if (ownerKey != owner || status.busy || id !in cacheLocked().pendingFollowing) return@launch
+                val saved = cacheChange(generation) { it.copy(pendingFollowing = it.pendingFollowing - id) }
+                showFollowingStatus(id, status.copy(message = if (saved) "已停止核对，账号状态以官方为准" else "待核对记录未清除，请稍后重试"))
+            }
+        }
+    }
+
     /** Caller must have rendered a first frame for this exact playback/owner. Indices are 1-based. */
     fun reportProgress(entry: LibraryEntry, durationMs: Long, force: Boolean = false, ownerKey: String? = this.ownerKey) {
         if (ownerKey == null) return
-        // This method runs every two seconds on the player's Main thread. Never take the disk
+        // This method runs on the player's Main thread. Never take the disk
         // transaction lock or perform Keystore/encryption/fsync on that calling thread.
         val sequence = observationSequence.incrementAndGet()
         val observedAt = now()
@@ -1048,7 +1220,7 @@ class AccountRepository internal constructor(
                     dispatch = expedite && cache.pending.isNotEmpty()
                 } else {
                     dispatch = cacheChange(generation) { it.copy(
-                        pending = (it.pending + (entry.card.id to pending)).entries.toList().takeLast(200).associate { row -> row.toPair() },
+                        pending = ((it.pending - entry.card.id) + (entry.card.id to pending)).entries.toList().takeLast(200).associate { row -> row.toPair() },
                         history = normalizeHistory(listOf(clean) + it.history.filterNot { row -> row.card.id == clean.card.id })) }
                 }
             }
@@ -1056,7 +1228,7 @@ class AccountRepository internal constructor(
         }
     }
 
-    fun flushProgress(ownerKey: String?) {
+    fun flushProgress(ownerKey: String?, manual: Boolean = false) {
         if (ownerKey == null) return
         val through = observationSequence.get()
         scope.launch(io) {
@@ -1065,61 +1237,75 @@ class AccountRepository internal constructor(
                 // A pause can overtake a queued IO persistence task. That task inherits force.
                 forceProgressThroughSequence = maxOf(forceProgressThroughSequence, through)
             }
-            scheduleProgress(true)
+            scheduleProgress(true, manual)
         }
     }
 
-    private fun scheduleProgress(force: Boolean) {
+    private fun scheduleProgress(force: Boolean, manual: Boolean = false) {
         synchronized(lock) {
             if (ownerKey == null || !cacheLocked().syncEnabled || cacheLocked().pending.isEmpty()) return
+            // A failed attempt can be followed by several lifecycle saves. Keep the usual
+            // cooldown for these, while still allowing an explicit retry from account settings.
+            val immediate = force && (manual || mutableState.value.progressUploadError == null)
             if (progressJob?.isActive == true) {
                 // Pause/finish can expedite a queued timer, but never replay a submitted write.
-                if (!force || progressWriting) return
+                if (!immediate || progressWriting) return
                 progressTaskId++
                 progressJob?.cancel()
                 progressJob = null
             }
             val g = generation
             val credentials = disk.credentials ?: return
-            val wait = if (force) 0 else (15_000 - (now() - lastProgressUploadAt)).coerceAtLeast(0)
+            val wait = if (immediate) 0 else (15_000 - (now() - lastProgressUploadAt)).coerceIn(0, 15_000)
             val taskId = ++progressTaskId
             progressWriting = false
             progressJob = scope.launch(io) {
-                var failed = false
+                var batch = emptyMap<String, PendingProgress>()
                 try {
                     if (wait > 0) delay(wait)
-                    val batch = synchronized(lock) {
-                        if (generation != g || progressTaskId != taskId || !cacheLocked().syncEnabled) emptyList()
-                        else {
-                            progressWriting = true
-                            cacheLocked().pending.values.toList()
-                        }
+                    batch = synchronized(lock) {
+                        if (generation != g || progressTaskId != taskId || !cacheLocked().syncEnabled) return@launch
+                        progressWriting = true
+                        cacheLocked().pending
                     }
-                    for (pending in batch) {
-                        if (!current(g)) return@launch
-                        synchronized(lock) { lastProgressUploadAt = now() }
-                        runInterruptible(io) { gateway.upload(credentials, cloudProgress(pending), pending.entry.card.episodeCount) }
-                        if (!current(g)) return@launch
-                        synchronized(lock) {
-                            lastUploaded[pending.entry.card.id] = pending
-                            lastProgressUploadAt = now()
+                    // A stale rejected item must not prevent the current series from being sent.
+                    for (pending in batch.values.sortedByDescending { it.entry.updatedAt }) {
+                        val id = pending.entry.card.id
+                        val current = synchronized(lock) {
+                            if (generation != g || progressTaskId != taskId) return@launch
+                            cacheLocked().pending[id] === pending
                         }
-                        cacheChange(g) { cache -> if (cache.pending[pending.entry.card.id]?.revision == pending.revision)
-                            cache.copy(pending = cache.pending - pending.entry.card.id) else cache }
+                        if (!current) continue
+                        runInterruptible(io) { gateway.upload(credentials, cloudProgress(pending), pending.entry.card.episodeCount) }
+                        synchronized(lock) {
+                            if (generation != g || progressTaskId != taskId) return@launch
+                            lastUploaded[id] = pending
+                            lastProgressUploadAt = now()
+                            // Persisted revisions can repeat after a restart. Only remove the exact
+                            // immutable snapshot submitted by this job, never its replacement.
+                            if (cacheLocked().pending[id] === pending && !cacheChange(g) { it.copy(pending = it.pending - id) }) {
+                                return@launch
+                            }
+                            state { it.copy(progressUploadError = null) }
+                        }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
-                    failed = true
-                    if (current(g)) {
+                    synchronized(lock) {
+                        if (generation != g || progressTaskId != taskId) return@launch
                         if (requiresLogin(error)) invalidate(g)
-                        else state { it.copy(message = "播放进度未能上报，已保留待同步记录") }
+                        else {
+                            lastProgressUploadAt = now()
+                            state { it.copy(progressUploadError = progressFailure(error)) }
+                        }
                     }
                 } finally {
                     synchronized(lock) {
                         if (generation == g && progressTaskId == taskId) {
                             progressJob = null; progressWriting = false
-                            // Retry only on later playback/explicit refresh, avoiding a network failure loop.
-                            if (!failed && cacheLocked().pending.isNotEmpty()) scope.launch(io) { delay(15_000); scheduleProgress(false) }
+                            // Playback may have advanced while even a failed request was in flight.
+                            // Schedule only newer observations, never a retry loop for the same batch.
+                            if (cacheLocked().pending.any { (id, value) -> batch[id] !== value }) scheduleProgress(false)
                         }
                     }
                 }
@@ -1223,6 +1409,16 @@ class AccountRepository internal constructor(
 
     internal companion object {
         private const val SAVE_FAILURE = "账号资料保存失败，请检查本机空间后重试"
+        private fun progressFailure(error: Exception): String {
+            val protocol = error as? AccountProtocolException
+            return when {
+                protocol?.businessRefusal == true && protocol.errorCode != null -> "云端拒绝上报（错误码 ${protocol.errorCode}）"
+                protocol?.errorCode != null -> "进度上报失败（HTTP ${protocol.errorCode}）"
+                protocol?.emptyResponse == true -> "上报接口返回空响应"
+                protocol?.networkFailure == true || (protocol == null && error is IOException) -> "上报时网络连接失败"
+                else -> "未收到有效的上报确认"
+            }
+        }
         const val SHARK_REJECTED = 101144
         /** A business code in the reply is a definite refusal, not an unknown outcome (issue #7). */
         fun reserveFailure(error: Exception, submitted: Boolean, acknowledged: Boolean = false, action: String = "预约"): String {

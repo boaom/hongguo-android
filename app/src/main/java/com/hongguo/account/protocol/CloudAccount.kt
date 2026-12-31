@@ -106,8 +106,13 @@ class CloudAccountClient internal constructor(
     private val websiteBase: HttpUrl = apiBase,
     hardware: com.hongguo.api.playback.AndroidPlaybackProfile.Hardware? =
         com.hongguo.api.playback.AndroidPlaybackProfile.localHardware(),
+    private val followingListBase: HttpUrl = apiBase,
+    private val followingActionBase: HttpUrl = apiBase,
 ) {
-    constructor(http: OkHttpClient) : this(http, "https://api5-normal-sinfonlinea.fqnovel.com".toHttpUrl(), DeviceRegister.url().toHttpUrl(), WebLogin.BASE.toHttpUrl())
+    constructor(http: OkHttpClient) : this(http, "https://api5-normal-sinfonlinea.fqnovel.com".toHttpUrl(),
+        DeviceRegister.url().toHttpUrl(), WebLogin.BASE.toHttpUrl(),
+        followingListBase = "https://api5-normal-sinfonlineb.fqnovel.com".toHttpUrl(),
+        followingActionBase = "https://api5-normal-lq.fqnovel.com".toHttpUrl())
     private val transport = ProtocolTransport(http)
     private val registrationDevice = VendorConstants.registrationDevice(hardware).apply {
         put("cdid", java.util.UUID.randomUUID().toString())
@@ -141,24 +146,34 @@ class CloudAccountClient internal constructor(
     }
     private fun json(credentials: AccountCredentials,path: String,params: Map<String,String> = emptyMap(),body: ByteArray? = null,gzip: Boolean=false,
         responseLimit: Int = DEFAULT_RESPONSE_LIMIT,
+        beforeExecute: () -> Unit = {},
         onGatewayLogin: ((String?) -> Unit)? = null): JSONObject {
         checkCookie(credentials.cookie)
         if (!validIdentifier(credentials.deviceId) || !validIdentifier(credentials.installId))
             throw AccountProtocolException("账号设备身份无效，请重新登录", requiresLogin = true)
+        val followingBase = when (path) {
+            FollowingProtocol.LIST -> followingListBase
+            FollowingProtocol.ACTION -> followingActionBase
+            else -> null
+        }
+        // Follow actions keep the same account profile as their list read.
+        val videoWrite = body != null && followingBase == null
         val device=VendorConstants.device.toMutableMap().apply {
             putAll(credentials.device); put("device_id",credentials.deviceId); put("iid",credentials.installId)
-            for(key in listOf("version_code","manifest_version_code","update_version_code","pv_player")) put(key,if(body!=null) "73932" else "72232")
-            put("version_name",if(body!=null) "7.3.9.32" else "7.2.2.32")
+            for(key in listOf("version_code","manifest_version_code","update_version_code","pv_player")) put(key,if(videoWrite) "73932" else "72232")
+            put("version_name",if(videoWrite) "7.3.9.32" else "7.2.2.32")
         }
         val wireBody=if(gzip && body!=null) java.io.ByteArrayOutputStream().apply {
             java.util.zip.GZIPOutputStream(this).use { it.write(body) }
         }.toByteArray() else body
-        val signed=Signer(device=device).sign(apiBase.resolve(path)!!.toString(),VendorConstants.queryDevice(device)+params,wireBody)
-        val request=Request.Builder().url(signed.url).header("Cookie",appRequestCookie(credentials))
+        val signed=Signer(device=device).sign((followingBase ?: apiBase).resolve(path)!!.toString(),VendorConstants.queryDevice(device)+params,wireBody)
+        val cookie = appRequestCookie(credentials)
+        val request=Request.Builder().url(signed.url).header("Cookie",cookie)
         signed.headers.forEach { (k,v)->request.header(k,v) }
         if(wireBody!=null) request.post(wireBody.toRequestBody("application/json; charset=utf-8".toMediaType()).oneShot())
         if(gzip) request.header("Content-Encoding","gzip")
-        return transport.execute(request.build()) { response ->
+        if (followingBase != null) FollowingProtocol.configure(request, cookie, device, body != null)
+        return transport.execute(request.build(), beforeExecute) { response ->
             val gatewayLogin = safeGatewayLogin(response.header("X-Tt-Agw-Login"))
             onGatewayLogin?.invoke(gatewayLogin)
             val text = try { cloudResponse(response, responseLimit) } catch (error: AccountProtocolException) {
@@ -175,12 +190,23 @@ class CloudAccountClient internal constructor(
                     emptyResponse = true)
             }
             val json=parseObject(text)
+            if (followingBase != null) return@execute FollowingProtocol.validate(json)
             val code=json.optInt("code",-1)
             if(code!=0) throw AccountProtocolException("账号接口不可用（错误码 $code），请重新登录或稍后重试", code, code == 1003,
                 diagnostic = if (onGatewayLogin != null) appProfileDiagnostic(json, credentials, gatewayLogin) else null,
                 businessRefusal = true)
             json
         }
+    }
+
+    internal fun isFollowing(credentials: AccountCredentials, id: String, beforeExecute: () -> Unit) =
+        FollowingProtocol.contains(id) { cursor ->
+            json(credentials, FollowingProtocol.LIST,
+                mapOf("action_channel" to "9", "count" to "20", "cursor_str" to cursor), beforeExecute = beforeExecute)
+        }
+
+    internal fun setFollowing(credentials: AccountCredentials, id: String, add: Boolean, beforeExecute: () -> Unit) {
+        json(credentials, FollowingProtocol.ACTION, body = FollowingProtocol.body(id, add), beforeExecute = beforeExecute)
     }
     /** Returns the website profile's name and avatar, used when the app profile has none. */
     private fun validateWebsite(credentials: AccountCredentials): WebsiteProfile = verifyAccountStage(AccountVerificationStage.WEBSITE) {
@@ -328,6 +354,14 @@ class CloudAccountClient internal constructor(
                 catch (_: IOException) { emptyList() }
         }
         return light
+    }
+
+    /** Only the verified current profile can be the target of a folder detail read. */
+    internal fun favoriteFolders(credentials: AccountCredentials, ownerId: String, shelf: List<CloudFavorite>): List<FavoriteFolder> {
+        require(validBusinessAccountId(ownerId))
+        return FavoriteFolderReader(ownerId, shelf) { path, request ->
+            json(credentials, path, body = request.toString().toByteArray(), gzip = true)
+        }.read()
     }
 
     fun favorites(credentials: AccountCredentials): List<CloudFavorite> {
@@ -504,9 +538,14 @@ class CloudAccountClient internal constructor(
             if(rows.length()>0 && result.isEmpty()) throw IOException("账户收藏条目格式已变化")
             return result.sortedByDescending { it.collectedAt }.distinctBy { it.series.id }
         }
-        private fun episodeBadge(row: JSONObject): String {
-            val count=listOf("episode_cnt","episode_count","drama_chapter_number").map { row.optInt(it) }.firstOrNull { it>0 } ?: 0
-            return if(count>0) "全 $count 集" else ""
+        private fun episodeBadge(vararg rows: JSONObject): String {
+            fun JSONObject.count(key: String) = str(key).toIntOrNull()?.takeIf { it > 0 }
+            // #162: drama_chapter_number can be 300 even after a series ends at 167.
+            // Check both levels of legacy shelf rows for the published count first.
+            val count = rows.firstNotNullOfOrNull { it.count("chapter_number") }
+                ?: rows.firstNotNullOfOrNull { it.count("episode_cnt") ?: it.count("episode_count") }
+                ?: return ""
+            return "全 $count 集"
         }
         internal fun parseLikes(raw: JSONObject): List<CloudLike> {
             val rows=raw.optJSONObject("data")?.optJSONArray("mixed_data_list") ?: return emptyList()
@@ -550,10 +589,9 @@ class CloudAccountClient internal constructor(
                 val title=row.str("series_title").ifBlank { video.str("title") }.ifBlank { row.str("book_name") }
                 if(!id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) return@mapNotNull null
                 val cover=row.str("series_cover_url").ifBlank { video.str("cover") }.ifBlank { video.str("cover_url") }.ifBlank { video.str("thumb_url") }.ifBlank { row.str("thumb_url") }
-                val count=video.optInt("episode_cnt",video.optInt("episode_count",row.optInt("episode_cnt")))
                 val tags=runCatching { JSONArray(row.str("category_schema")).objects().map { it.str("name") }.filter(String::isNotBlank).take(5).joinToString(" · ") }.getOrDefault("").ifBlank { video.str("category") }
                 val stamp=row.optLong("collect_time").coerceAtLeast(0).let { if(it in 1..9999999999L) it*1000 else it }
-                CloudFavorite(Series(id,title,cleanUrl(cover),row.str("series_intro").ifBlank { video.str("video_desc") }.ifBlank { row.str("abstract") },if(count>0) "全 $count 集" else "",tags),stamp)
+                CloudFavorite(Series(id,title,cleanUrl(cover),row.str("series_intro").ifBlank { video.str("video_desc") }.ifBlank { row.str("abstract") },episodeBadge(video, row),tags),stamp)
             }
             if(rows.length()>0 && result.isEmpty()) throw IOException("账户收藏条目格式已变化")
             return result.sortedByDescending { it.collectedAt }.distinctBy { it.series.id }

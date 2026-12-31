@@ -17,7 +17,7 @@ enum class RankBoard(val label: String, val route: String) {
     internal val loader get() = "rank_$route/page"
 }
 
-data class RankEntry(val series: Series, val rank: Int, val heat: String, val episodeCount: Int)
+data class RankEntry(val series: Series, val rank: Int, val heat: String, val episodeCount: Int, val score: Double? = null)
 data class RankPage(val entries: List<RankEntry>, val page: Int, val totalPages: Int)
 
 internal data class UpcomingRankEntry(
@@ -42,6 +42,16 @@ class WebsiteCatalogClient internal constructor(http: OkHttpClient, private val 
 
     internal fun upcomingRank(page: Int): UpcomingRankPage =
         transport.execute(rankRequest(UPCOMING_ROUTE, page)) { WebsiteCatalog.parseUpcomingRank(cloudResponse(it), page) }
+
+    internal fun seriesReviews(seriesId: String, offset: Int): JSONObject {
+        require(validIdentifier(seriesId) && offset in 0..1_000_000) { "剧评查询参数无效" }
+        val url = base.resolve("/api/pc/comments")!!.newBuilder()
+            .addQueryParameter("series_id", seriesId).addQueryParameter("group_id", seriesId)
+            .addQueryParameter("scope", "series").addQueryParameter("offset", offset.toString())
+            .addQueryParameter("count", "20").build()
+        val request = request(url, "application/json").newBuilder().header("Referer", base.toString()).build()
+        return transport.execute(request) { parseObject(cloudResponse(it)) }
+    }
 
     fun suggestions(query: String): List<String> {
         val clean = query.trim()
@@ -76,7 +86,7 @@ internal object WebsiteCatalog {
             if (!id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) return@mapNotNull null
             val count = row.optInt("episodeCount", row.optJSONArray("episodeVids")?.length() ?: 0).coerceAtLeast(0)
             RankEntry(Series(id, title, cleanUrl(row.str("cover")), row.str("description"),
-                if (count > 0) "全 $count 集" else row.str("heatText")), row.optInt("rank").coerceAtLeast(0), row.str("heatText"), count)
+                if (count > 0) "全 $count 集" else row.str("heatText")), row.optInt("rank").coerceAtLeast(0), row.str("heatText"), count, seriesRating(row.str("scoreText")))
         }.distinctBy { it.series.id }
         return RankPage(entries, page, total)
     }

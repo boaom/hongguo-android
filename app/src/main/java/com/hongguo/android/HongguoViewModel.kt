@@ -39,7 +39,6 @@ import com.hongguo.android.cast.DlnaClient
 import com.hongguo.android.cast.DlnaDevice
 import com.hongguo.android.comments.EpisodeComment
 import com.hongguo.android.comments.EpisodeCommentPage
-import com.hongguo.android.comments.SeriesReviewApi
 import com.hongguo.android.comments.SeriesReviewPage
 import com.hongguo.android.danmaku.DanmakuPrefs
 import com.hongguo.android.danmaku.DanmakuSettings
@@ -51,6 +50,9 @@ internal val libraryPersistence = CoroutineScope(SupervisorJob() + Dispatchers.I
 
 private const val PERIODIC_CHECKPOINT_INTERVAL_MS = 10_000L
 private const val PERIODIC_CLOUD_REPORT_INTERVAL_MS = 15_000L
+// Keep the old shared choice for landscape so portrait starts with an uncropped frame.
+private const val PREF_LANDSCAPE_ASPECT = "player_aspect_mode"
+private const val PREF_PORTRAIT_ASPECT = "player_aspect_mode_portrait"
 
 internal fun isPeriodicSaveDue(lastAtMs: Long, nowMs: Long, intervalMs: Long): Boolean =
     lastAtMs == 0L || nowMs < lastAtMs || nowMs - lastAtMs >= intervalMs
@@ -158,7 +160,7 @@ data class HongguoUiState(
     val preparationDone: Long = 0,
     val preparationTotal: Long = 0,
     val video: PreparedVideo? = null,
-    /** Next sequential episode already resolved for seamless playback in the active ExoPlayer queue. */
+    /** Resolved for manual swipes too. Only autoplay may attach this to the ExoPlayer queue. */
     val queuedNextVideo: PreparedVideo? = null,
     val playbackError: String? = null,
     val playbackStatus: String = "",
@@ -176,11 +178,16 @@ data class HongguoUiState(
     val playerReturnsToDetail: Boolean = true,
     val autoPlayNext: Boolean = true,
     val defaultMuted: Boolean = false,
+    val playbackOptions: PlaybackOptions = PlaybackOptions(),
+    /** Shared by the preview and full player for this launch only. */
+    val sessionSoundEnabled: Boolean = false,
     val preloadNext: Boolean = true,
     val preloadRecommend: Boolean = true,
+    val feedFraming: FeedFraming = FeedFraming.AUTO,
     val autoPictureInPicture: Boolean = false,
     val backgroundPlayback: Boolean = false,
     val portraitHideStatusBar: Boolean = false,
+    val landscapeStatusAlwaysVisible: Boolean = false,
     val portraitVideoBackdrop: Boolean = false,
     val sleepTimer: SleepTimerUiState = SleepTimerUiState(),
     val sleepTimerPauseToken: Int = 0,
@@ -189,7 +196,8 @@ data class HongguoUiState(
     /** 长按手势锁定的倍速，仅在本次播放会话内有效，不随 [playbackSpeed] 持久化。 */
     val sessionPlaybackSpeed: Float? = null,
     val playbackQuality: String = "",
-    val playerAspectMode: PlayerAspectMode = PlayerAspectMode.FIT,
+    val portraitAspectMode: PlayerAspectMode = PlayerAspectMode.FIT,
+    val landscapeAspectMode: PlayerAspectMode = PlayerAspectMode.FIT,
     val resumePlayWhenReady: Boolean = true,
     /** 弹幕 rendering preferences; the per-episode comments themselves live in the player layer. */
     val danmaku: DanmakuSettings = DanmakuSettings(),
@@ -206,10 +214,26 @@ data class HongguoUiState(
 ) {
     val hasMoreRanks: Boolean
         get() = if (actorRankSelected) actorRankCursor != null else rankPage < rankTotalPages
+    /** The published score shown on the ranking card takes precedence over a cached catalogue.
+     *  Library cards can be old, so prefer the catalogue outside the rankings. */
+    val reviewScore: Double?
+        get() {
+            val card = selectedCard ?: return null
+            val current = detail?.takeIf { it.id == card.id } ?: return null
+            val cardScore = card.score?.takeIf { it > 0 && it <= 10 }
+            val catalogueScore = current.score?.takeIf { it > 0 && it <= 10 }
+            return if (tab == AppTab.RANK) cardScore ?: catalogueScore else catalogueScore ?: cardScore
+        }
     val reviewCount: Int? get() = reviewFirstPage?.total
     /** 实际播放速率：会话锁定值优先于默认设置。 */
     val effectivePlaybackSpeed: Float get() = sessionPlaybackSpeed ?: playbackSpeed
     val holdPlaybackSpeed: Float get() = maxOf(2f, effectivePlaybackSpeed)
+    val playbackMuted: Boolean get() = defaultMuted && !sessionSoundEnabled
+    fun playerAspectMode(landscape: Boolean): PlayerAspectMode =
+        if (landscape) landscapeAspectMode else portraitAspectMode
+
+    internal val canUnmuteWithVolumeUp: Boolean get() = playbackMuted && (playerOpen ||
+        (tab == AppTab.HOME && themeStyle == AppThemeStyle.IMMERSIVE && selectedCard == null && home.items.isNotEmpty()))
 }
 
 /** A library click can outlive its account's list. Only currently visible positions can be resumed. */
@@ -227,6 +251,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     internal val watchStats get() = getApplication<HongguoApplication>().watchStats
     internal val watchTimeTracker get() = getApplication<HongguoApplication>().watchTimeTracker
     private val library = LibraryStore(application, loadImmediately = false)
+    internal val localBackup by lazy { LocalBackupController(this, library) }
     private val accounts = (application as HongguoApplication).accountRepository
     internal val episodeCommentAccount get() = accounts.state
     internal val episodeCommentOwner get() = accounts.ownerKey
@@ -236,21 +261,26 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         searchHistory = loadSearchHistory(preferences),
         autoPlayNext = preferences.getBoolean("auto_play_next", true),
         defaultMuted = preferences.getBoolean("default_muted", false),
+        playbackOptions = PlaybackOptions.read(preferences),
         preloadNext = preferences.getBoolean("preload_next", true),
         preloadRecommend = preferences.getBoolean("preload_recommend", true),
+        feedFraming = FeedFraming.fromKey(preferences.getString("feed_framing", null)),
         autoPictureInPicture = preferences.getBoolean("auto_picture_in_picture", false),
         backgroundPlayback = preferences.getBoolean("background_playback", false),
         portraitHideStatusBar = preferences.getBoolean("portrait_hide_status_bar", false),
+        landscapeStatusAlwaysVisible = preferences.getBoolean("landscape_status_always_visible", false),
         portraitVideoBackdrop = preferences.getBoolean("portrait_video_backdrop", false),
         sleepTimer = SleepTimerUiState(
             finishCurrentEpisodeAfterCountdown = preferences.getBoolean("sleep_timer_finish_episode", true),
         ),
         playbackQuality = preferences.getString("playback_quality", "").orEmpty().takeIf { it in PlaybackQualities } ?: "",
-        playerAspectMode = PlayerAspectMode.fromKey(preferences.getString("player_aspect_mode", null)),
+        portraitAspectMode = PlayerAspectMode.fromKey(preferences.getString(PREF_PORTRAIT_ASPECT, null)),
+        landscapeAspectMode = PlayerAspectMode.fromKey(preferences.getString(PREF_LANDSCAPE_ASPECT, null)),
         playbackSpeed = runCatching { normalizedPlaybackSpeed(preferences.getFloat("playback_speed", 1f)) }
             .getOrNull() ?: 1f,
         danmaku = DanmakuSettings(
             enabled = preferences.getBoolean("danmaku_enabled", true),
+            mergeDuplicates = preferences.getBoolean("danmaku_merge_duplicates", true),
             // 屏占比现在按千分数落盘（200/250/333/500/1000），没存过时从旧的下标键换算。
             coverage = preferences.getInt("danmaku_coverage_permille", 0).let { permille ->
                 if (permille > 0) DanmakuPrefs.coverageFromPermille(permille)
@@ -296,6 +326,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     private var detailJob: Job? = null
     private var mediaJob: Job? = null
     private var nextPreload: EpisodePreload? = null
+    private val adjacentEpisode = AdjacentEpisode(::releaseVideo)
     private val recommendationPreloads = RecommendationPreloads(
         viewModelScope, repository::details, ::preparePreviewSource,
         warm = repository::warmRecommendation, release = ::releaseVideo,
@@ -611,6 +642,26 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         else channelPager.onVisible(feed, ids)
     }
 
+    // Missing published ratings are cached as zero. Keep them separate from playback identities.
+    private val ratings = androidx.compose.runtime.mutableStateMapOf<String, Double>()
+    internal val homeRatings: Map<String, Double> get() = ratings
+
+    internal suspend fun loadHomeRatings(ids: List<String>) {
+        val visible = ids.toSet()
+        val missing = state.value.home.items.filter { it.id in visible && it.score == null && it.id !in ratings }
+        if (ratings.size > 200) ratings.keys.retainAll(visible)
+        for (batch in missing.chunked(com.hongguo.api.service.Client.EPISODE_BATCH_SIZE)) {
+            try {
+                ratings.putAll(repository.homeRatings(batch.map { it.id }))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Optional metadata must never block or fail the feed.
+                break
+            }
+        }
+    }
+
     internal fun onHomeCardViewed(cardId: String) {
         if (cardId.isBlank() || cardId == lastViewedHomeCardId) return
         lastViewedHomeCardId = cardId
@@ -713,7 +764,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
 
     fun selectHomeFeed(feed: HomeFeed) {
         if (state.value.homeFeed == feed && (state.value.home.loaded || state.value.home.loading)) return
-        mutableState.update { it.copy(homeFeed = feed) }
+        mutableState.update { it.copy(homeFeed = feed, home = FeedState()) }
         refreshHome()
     }
 
@@ -733,6 +784,9 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         val ownerAtRequest = if (guess || channel) accounts.ownerKey else null
         val samePager = guessPager?.let { it.owner == ownerAtRequest } == true
         val continuing = append && (!guess || samePager) && (!channel || channelOwner == ownerAtRequest)
+        // A refresh replaces its pager. Keep the visible cards (never its old offset) only for
+        // the same channel and owner until the replacement first page contains something.
+        val retained = if (channel && !continuing && channelOwner == ownerAtRequest) current.home.items else emptyList()
         if (channel) channelOwner = ownerAtRequest
         if (!continuing) clearRecommendationPreloads(includeSelected = true)
         // A failed first page can leave a playable cached card. Keep it visible through a retry.
@@ -745,10 +799,11 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         // A refresh of the same feed keeps what is on screen until the new round answers or fails.
         val shown = if (!continuing && !keepFirst && current.home.loaded && homeShownFor == (current.homeFeed to owner0)) current.home.items
             else emptyList()
+        val kept = shown.ifEmpty { retained }
         mutableState.update {
-            it.copy(home = previous.copy(items = if (continuing || keepFirst) previous.items else shown,
+            it.copy(home = previous.copy(items = if (continuing || keepFirst) previous.items else kept,
                 loading = !continuing, loadingMore = continuing, error = null,
-                loaded = if (continuing || keepFirst) previous.loaded else shown.isNotEmpty()))
+                loaded = if (continuing || keepFirst) previous.loaded else kept.isNotEmpty()))
         }
         if (guess && !continuing) HomeTiming.beginRound()
         homeJob = viewModelScope.launch {
@@ -772,7 +827,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
                 if (guess || channel) {
                     awaitRecommendationAccount()
                     owner = accounts.ownerKey
-                    if (owner != ownerAtRequest && previous.items.isNotEmpty()) {
+                    if (owner != ownerAtRequest && (previous.items.isNotEmpty() || retained.isNotEmpty())) {
                         refreshHome()
                         return@launch
                     }
@@ -793,7 +848,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
                     guessPage(continuing, owner, retryEmpty)
                 } else if (channel) {
                     channelOwner = owner
-                    channelPager.page(current.homeFeed, accounts.recommendationHistoryKey(owner), previous, owner) {
+                    channelPager.page(current.homeFeed, accounts.recommendationHistoryKey(owner), previous, owner, retryEmpty = retry) {
                         accounts.ownerKey == owner
                     }
                 } else {
@@ -812,7 +867,9 @@ class HongguoViewModel internal constructor(application: Application, castTransp
             if ((guess || channel) && owner != accounts.ownerKey) refreshHome()
             else {
                 homeShownFor = current.homeFeed to owner
-                mutableState.update { it.copy(home = home) }
+                mutableState.update { it.copy(home = if (home.items.isEmpty() && retained.isNotEmpty()) {
+                    home.copy(items = retained, hasMore = false, error = home.error ?: "暂时没有新剧集，已保留当前内容")
+                } else home) }
                 if (guess && home.error == null && home.items.isNotEmpty()) {
                     persistUnviewedHomeCache(owner, home.items)
                     if (!continuing) {
@@ -1037,7 +1094,28 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         openDramaInternal(entry.card, resume, returnsToDetail = resume == null)
     }
 
-    fun toggleFollowing(detail: DramaDetail) = follows.toggle(detail)
+    internal val followAccount get() = accounts.state
+    internal val followOwner: String? get() {
+        val owner = accounts.ownerKey ?: return null
+        val view = state.value
+        return owner.takeIf { view.followingReady && view.historyOwnerId == accounts.state.value.profile?.id }
+    }
+
+    internal fun setLocalFollowing(detail: DramaDetail, enabled: Boolean) = follows.set(detail, enabled)
+
+    internal fun syncFollowing(detail: DramaDetail, target: Boolean?, owner: String) {
+        if (owner != followOwner || !detail.supportsAccountFollowing()) return
+        if (target == true && detail.serializing != true) return
+        viewModelScope.launch {
+            val confirmed = accounts.syncFollowing(detail.id, target, owner) ?: return@launch
+            if (owner == followOwner) setLocalFollowing(detail, confirmed)
+        }
+    }
+
+    internal fun discardFollowingCheck(id: String, owner: String) {
+        if (owner == followOwner) accounts.discardFollowingCheck(id, owner)
+    }
+
     fun removeFollowing(ids: Set<String>) = follows.remove(ids)
     fun restoreFollowing(ownerId: String?, entries: List<FollowingEntry>) = follows.restore(ownerId, entries)
     fun refreshFollowing(force: Boolean = false) = follows.refresh(force)
@@ -1069,21 +1147,27 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     fun setAutoPlayNext(enabled: Boolean) {
         preferences.edit().putBoolean("auto_play_next", enabled).apply()
         mutableState.update { it.copy(autoPlayNext = enabled) }
-        if (!enabled) {
-            val queued = state.value.queuedNextVideo
-            if (queued != null) {
-                mutableState.update { it.copy(queuedNextVideo = null) }
-                releaseVideo(queued)
-            }
-        } else if (state.value.preloadNext) {
-            prefetchAttemptedFor = -1
-            prefetchNext()
-        }
+        // VideoPlayer removes the playlist item. A manual swipe may still use the prepared stream.
+        if (enabled && state.value.preloadNext) prefetchNext()
     }
+    fun setPlaybackOptions(options: PlaybackOptions) {
+        options.save(preferences)
+        mutableState.update { it.copy(playbackOptions = options) }
+    }
+
     fun setDefaultMuted(enabled: Boolean) {
         preferences.edit().putBoolean("default_muted", enabled).apply()
-        mutableState.update { it.copy(defaultMuted = enabled) }
+        mutableState.update { it.copy(defaultMuted = enabled, sessionSoundEnabled = false) }
     }
+
+    fun setSessionSoundEnabled(enabled: Boolean) {
+        mutableState.update { if (it.defaultMuted) it.copy(sessionSoundEnabled = enabled) else it }
+    }
+    fun setFeedFraming(framing: FeedFraming) {
+        preferences.edit { putString("feed_framing", framing.key) }
+        mutableState.update { it.copy(feedFraming = framing) }
+    }
+
     fun setPreloadRecommend(enabled: Boolean) {
         preferences.edit { putBoolean("preload_recommend", enabled) }
         mutableState.update { it.copy(preloadRecommend = enabled) }
@@ -1144,6 +1228,11 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     fun setPortraitHideStatusBar(enabled: Boolean) {
         preferences.edit { putBoolean("portrait_hide_status_bar", enabled) }
         mutableState.update { it.copy(portraitHideStatusBar = enabled) }
+    }
+
+    fun setLandscapeStatusAlwaysVisible(enabled: Boolean) {
+        preferences.edit { putBoolean("landscape_status_always_visible", enabled) }
+        mutableState.update { it.copy(landscapeStatusAlwaysVisible = enabled) }
     }
 
     fun setPortraitVideoBackdrop(enabled: Boolean) {
@@ -1224,7 +1313,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         mutableState.update {
             it.copy(sleepTimer = it.sleepTimer.copy(mode = SleepTimerMode.Off, waitingForEpisodeEnd = false, remainingSeconds = 0))
         }
-        if (wasBlocking && state.value.preloadNext && state.value.autoPlayNext) {
+        if (wasBlocking && state.value.preloadNext) {
             prefetchAttemptedFor = -1
             prefetchNext()
         }
@@ -1290,7 +1379,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
                 )
             )
         }
-        if (wasBlocking && state.value.preloadNext && state.value.autoPlayNext) {
+        if (wasBlocking && state.value.preloadNext) {
             prefetchAttemptedFor = -1
             prefetchNext()
         }
@@ -1382,10 +1471,12 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     }
     fun consumeThemeHint() = mutableState.update { it.copy(themeHint = null) }
 
-    fun setPlayerAspectMode(mode: PlayerAspectMode) {
-        if (state.value.playerAspectMode == mode) return
-        preferences.edit { putString("player_aspect_mode", mode.key) }
-        mutableState.update { it.copy(playerAspectMode = mode) }
+    fun setPlayerAspectMode(mode: PlayerAspectMode, landscape: Boolean) {
+        if (state.value.playerAspectMode(landscape) == mode) return
+        preferences.edit { putString(if (landscape) PREF_LANDSCAPE_ASPECT else PREF_PORTRAIT_ASPECT, mode.key) }
+        mutableState.update {
+            if (landscape) it.copy(landscapeAspectMode = mode) else it.copy(portraitAspectMode = mode)
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -1420,6 +1511,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         val next = settings.normalized()
         preferences.edit {
             putBoolean("danmaku_enabled", next.enabled)
+            putBoolean("danmaku_merge_duplicates", next.mergeDuplicates)
             putInt("danmaku_coverage_permille", DanmakuPrefs.coveragePermille(next.coverage))
             putInt("danmaku_font", next.font)
             putInt("danmaku_opacity", next.opacity)
@@ -1862,6 +1954,14 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         }
     }
 
+    private var studioCatalog: StudioCatalog? = null
+
+    /** Keep this detail's lookup and pages across layout changes without touching normal search history. */
+    internal fun studioFor(detail: DramaDetail, card: DramaCard): StudioCatalog {
+        studioCatalog?.takeIf { it.version == detailVersion && it.seriesId == detail.id }?.let { return it }
+        return StudioCatalog(detail, card, detailVersion, repository::search).also { studioCatalog = it }
+    }
+
     internal suspend fun preloadReviewSummary(seriesId: String) {
         if (state.value.detail?.id != seriesId || state.value.reviewFirstPage != null) return
         try {
@@ -1877,7 +1977,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         val version = detailVersion
         val current = state.value
         if (offset == 0 && current.detail?.id == seriesId) current.reviewFirstPage?.let { return it }
-        val page = SeriesReviewApi.repository.page(seriesId, offset)
+        val page = repository.seriesReviews.page(seriesId, offset)
         if (offset == 0) mutableState.update {
             if (version == detailVersion && it.detail?.id == seriesId) it.copy(reviewFirstPage = page) else it
         }
@@ -1957,6 +2057,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         nextPreload = null
         if (fromImmersiveFeed && local != null) immersivePlayback.discardOffer()
         val ready = reusedQueued ?: preload?.takeReady()
+            ?: (if (local == null) adjacentEpisode.take(episode.id) else null)
             ?: if (fromImmersiveFeed && local == null) immersivePlayback.offeredVideo(episode.id, current.playbackQuality) else null
         ++mediaVersion
         mediaJob?.cancel()
@@ -1988,8 +2089,9 @@ class HongguoViewModel internal constructor(application: Application, castTransp
                 episodeTransitionToken = it.episodeTransitionToken + 1)
         }
         releaseVideo(staleQueued)
-        releaseVideo(current.video)
+        finishEpisodeSwitch(current, position)
         if (readyVideo != null) {
+            preload?.discard()
             if (casting) cast.load(readyVideo, castTitle(), savedPosition)
             return
         }
@@ -2037,6 +2139,9 @@ class HongguoViewModel internal constructor(application: Application, castTransp
                     }
                     stopCasting()
                 }
+            } finally {
+                // A just-finished offline download can win while the online target is resolving.
+                preload?.discard()
             }
         }
     }
@@ -2186,9 +2291,19 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         } else if (state.value.firstFrameRendered) prefetchNext()
     }
 
+    private fun finishEpisodeSwitch(current: HongguoUiState, nextPosition: Int) {
+        if (current.preloadNext && current.firstFrameRendered && !current.offlinePlayback &&
+            current.playbackError == null && kotlin.math.abs(current.episodePosition - nextPosition) == 1) {
+            adjacentEpisode.replace(current.video)
+        } else {
+            adjacentEpisode.replace(null)
+            releaseVideo(current.video)
+        }
+    }
+
     private fun canPreloadNext(current: HongguoUiState): Boolean =
-        current.playerOpen && !current.offlinePlayback && (playerForeground || current.backgroundPlayback) &&
-            current.autoPlayNext && current.preloadNext && !current.sleepTimer.blocksAutoAdvance && current.playbackError == null
+        current.playerOpen && !current.offlinePlayback && (playerForeground || (current.backgroundPlayback && current.autoPlayNext)) &&
+            current.preloadNext && !current.sleepTimer.blocksAutoAdvance && current.playbackError == null
 
     private fun prefetchNext() {
         val current = state.value
@@ -2199,16 +2314,18 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         if (current.queuedNextVideo?.episodeId == episode.id || nextPreload?.episodeId == episode.id) return
         if (prefetchAttemptedFor == requestId) return
         prefetchAttemptedFor = requestId
-        discardPrefetch()
+        discardNext()
         val preload = EpisodePreload(episode.id, ::releaseVideo)
         nextPreload = preload
         preload.start(viewModelScope,
             prepare = {
                 val local = completedDownload(detail.id, episode.id)
                 local?.let { downloadManager.verifiedVideo(it) }
+                    ?: adjacentEpisode.take(episode.id)
                     ?: repository.prepare(episode, detail.id, allowFallback = false, quality = current.playbackQuality) { _, _, _ -> }
             },
             warm = repository::warmNext,
+            warmAfterHandoff = true,
             onReady = { prepared -> acceptPreloadedNext(requestId, episode.id, preload, prepared) })
     }
 
@@ -2223,7 +2340,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
         if (current.video?.requestId != forRequestId) return false
         val expectedNext = current.detail?.episodes?.getOrNull(current.episodePosition + 1) ?: return false
         if (expectedNext.id != episodeId) return false
-        nextPreload = null
+        // Keep the reader handle until the source is taken, superseded, or discarded.
         val previousQueued = current.queuedNextVideo
         val queued = prepared.copy(requestId = nextRequestId())
         mutableState.update { it.copy(queuedNextVideo = queued) }
@@ -2295,17 +2412,21 @@ class HongguoViewModel internal constructor(application: Application, castTransp
                 episodeTransitionToken = it.episodeTransitionToken + 1,
             )
         }
-        releaseVideo(oldVideo)
+        finishEpisodeSwitch(current, nextPosition)
     }
 
     fun onQueuedNextFailed(requestId: Long) {
         val queued = state.value.queuedNextVideo ?: return
         if (queued.requestId != requestId) return
-        mutableState.update { it.copy(queuedNextVideo = null) }
-        releaseVideo(queued)
+        discardNext()
     }
 
     private fun discardPrefetch() {
+        adjacentEpisode.replace(null)
+        discardNext()
+    }
+
+    private fun discardNext() {
         nextPreload?.discard()
         nextPreload = null
         val queued = state.value.queuedNextVideo
@@ -2579,7 +2700,7 @@ class HongguoViewModel internal constructor(application: Application, castTransp
     }
 
     private fun cardFor(detail: DramaDetail) = DramaCard(detail.id, detail.title, detail.cover,
-        detail.episodes.size, detail.summary)
+        detail.episodes.size, detail.summary, score = detail.score, studio = detail.studio)
 
     override fun onCleared() {
         clearRecommendationPreloads(includeSelected = true)

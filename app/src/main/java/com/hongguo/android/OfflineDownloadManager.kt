@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.AtomicFile
 import androidx.core.net.toUri
+import com.hongguo.api.service.AppSource
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -43,12 +44,19 @@ internal enum class DownloadState { QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAIL
 
 internal data class DownloadSettings(
     val directoryUri: String? = null,
-    val directoryName: String = DEFAULT_DOWNLOAD_FOLDER,
+    val customDirectoryName: String? = null,
+    val sharedDownloads: Boolean = false,
     val format: DownloadFormat = DownloadFormat.MP4,
     val wifiOnly: Boolean = true,
     val maxConcurrent: Int = DEFAULT_MAX_CONCURRENT,
     val defaultQuality: String = "",
-)
+) {
+    val directoryName: String get() = when {
+        directoryUri != null -> customDirectoryName ?: "已选目录"
+        sharedDownloads -> SHARED_DOWNLOAD_FOLDER
+        else -> "应用专用目录"
+    }
+}
 
 internal data class DownloadSummary(
     val activeCount: Int = 0,
@@ -100,8 +108,7 @@ internal const val MAX_CONCURRENT_DOWNLOADS = 3
 internal class OfflineDownloadManager internal constructor(
     context: Context,
     private val storageRoot: File = context.applicationContext.filesDir.resolve("downloads"),
-    private val useSharedDownloadDirectory: Boolean = true,
-    private val enableForegroundService: Boolean = useSharedDownloadDirectory,
+    private val enableForegroundService: Boolean = true,
     private val isCellularOnlyNetwork: () -> Boolean = { isDeviceOnCellularOnly(context.applicationContext) },
     private val prepareSource: suspend (Episode, String, String, File, (String, Long, Long) -> Unit) -> Unit =
         DramaRepository()::prepareOfflineSource,
@@ -168,7 +175,7 @@ internal class OfflineDownloadManager internal constructor(
             val now = System.currentTimeMillis()
             val totalEpisodes = detail.episodes.size
             val subDir = seriesSubDirectory(detail.title)
-            val shared = target.directoryUri == null && useSharedDownloadDirectory
+            val shared = target.directoryUri == null && target.sharedDownloads
             val fresh = mutableListOf<OfflineDownload>()
             val replacedIds = mutableSetOf<String>()
 
@@ -441,12 +448,12 @@ internal class OfflineDownloadManager internal constructor(
 
     fun clearErrorNotice() { mutableErrorNotice.value = null }
 
-    suspend fun setDirectory(uri: Uri?) = withContext(stateDispatcher) {
+    suspend fun setDirectory(uri: Uri?, sharedDownloads: Boolean = false) = withContext(stateDispatcher) {
         ready.join()
         checkWritableIndex()
         val previous = settings.value
         if (uri == null) {
-            persist(downloads.value, previous.copy(directoryUri = null, directoryName = DEFAULT_DOWNLOAD_FOLDER))
+            persist(downloads.value, previous.copy(directoryUri = null, customDirectoryName = null, sharedDownloads = sharedDownloads))
             releaseUnusedFolder(previous.directoryUri)
             return@withContext
         }
@@ -457,7 +464,7 @@ internal class OfflineDownloadManager internal constructor(
         try {
             resolver.takePersistableUriPermission(uri, TREE_ACCESS)
             val name = folderName(uri)
-            persist(downloads.value, previous.copy(directoryUri = uri.toString(), directoryName = name))
+            persist(downloads.value, previous.copy(directoryUri = uri.toString(), customDirectoryName = name, sharedDownloads = false))
         } catch (error: Exception) {
             val newAccess = grantedTreeAccess(uri) and priorAccess.inv()
             if (newAccess != 0) runCatching { resolver.releasePersistableUriPermission(uri, newAccess) }
@@ -684,7 +691,8 @@ internal class OfflineDownloadManager internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                val transient = error !is DownloadStorageException && error !is DownloadFailure && error !is SecurityException
+                val transient = error !is DownloadStorageException && error !is DownloadFailure &&
+                    error !is SecurityException && error !is AppSource.PlaybackRejectedException
                 if (!transient || attempt >= TRANSIENT_RETRY_LIMIT || isBlockedByWifiGate()) throw error
                 attempt++
                 reportStageProgress(id, "网络波动，正在重试…", null)
@@ -864,10 +872,7 @@ internal class OfflineDownloadManager internal constructor(
         }
         val tree = record.directoryUri?.let(Uri::parse)
         if (tree == null) {
-            val targetDir = if (record.subDirectory.isNotEmpty()) {
-                File(storageRoot, record.subDirectory).apply { mkdirs() }
-            } else storageRoot
-            val destination = uniquePrivateDestination(targetDir, record)
+            val destination = privateDestination(record)
             Files.move(output.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             return destination.absolutePath
         }
@@ -892,17 +897,10 @@ internal class OfflineDownloadManager internal constructor(
         return direct.toString()
     }
 
-    private fun uniquePrivateDestination(folder: File, record: OfflineDownload): File {
-        val ext = ".${record.format.extension}"
-        val stem = record.fileName.removeSuffix(ext)
-        val base = File(folder, record.fileName)
-        if (!base.exists()) return base
-        for (i in 1..99) {
-            val candidate = File(folder, "$stem ($i)$ext")
-            if (!candidate.exists()) return candidate
-        }
-        return File(folder, "$stem-${record.id.take(8)}$ext")
-    }
+    // A title can be duplicated or even equal "pending", the directory cleaned on startup.
+    // Use a per-task destination so an interrupted transfer can never remove another series.
+    private fun privateDestination(record: OfflineDownload) =
+        File(storageRoot, "${UUID.fromString(record.id)}.${record.format.extension}")
 
     private fun findOrCreateSafSubdirectory(tree: Uri, rootFolder: Uri, subName: String): Uri? = runCatching {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
@@ -978,8 +976,7 @@ internal class OfflineDownloadManager internal constructor(
         if (record.sharedDownloads) {
             sharedStorage.cleanInterrupted(record)
         } else if (record.directoryUri == null) {
-            val target = if (record.subDirectory.isNotEmpty()) File(File(storageRoot, record.subDirectory), record.fileName)
-            else File(storageRoot, record.fileName)
+            val target = privateDestination(record)
             if (target.exists()) removeFile(record, target.absolutePath)
         }
         removePending(record)
@@ -1153,7 +1150,7 @@ internal class OfflineDownloadManager internal constructor(
  * Deduplicates series metadata by series ID so index.json stays compact even when dozens of episodes
  * are added over time with slightly changing comment counts or newly released episodes.
  */
-private object DownloadIndex {
+internal object DownloadIndex {
     fun encode(rows: List<OfflineDownload>, settings: DownloadSettings): JSONObject {
         val mergedBySeriesId = linkedMapOf<String, DramaDetail>()
         for (row in rows) {
@@ -1177,6 +1174,7 @@ private object DownloadIndex {
         return JSONObject().apply {
             put("directoryUri", settings.directoryUri)
             put("directoryName", settings.directoryName)
+            put("sharedDownloads", settings.sharedDownloads)
             put("format", settings.format.name)
             put("wifiOnly", settings.wifiOnly)
             put("maxConcurrent", settings.maxConcurrent)
@@ -1210,7 +1208,9 @@ private object DownloadIndex {
             .coerceIn(MIN_CONCURRENT_DOWNLOADS, MAX_CONCURRENT_DOWNLOADS)
         return DownloadSettings(
             directoryUri = folder,
-            directoryName = if (folder == null) DEFAULT_DOWNLOAD_FOLDER else index.optString("directoryName", "已选目录"),
+            customDirectoryName = if (folder == null) null else index.optString("directoryName", "已选目录"),
+            // Pre-upgrade queues keep their individual destination. Only new tasks default to private storage.
+            sharedDownloads = folder == null && index.optBoolean("sharedDownloads", false),
             format = index.optional("format")?.let { runCatching { DownloadFormat.valueOf(it) }.getOrNull() } ?: DownloadFormat.MP4,
             wifiOnly = index.optBoolean("wifiOnly", true),
             maxConcurrent = rawConcurrent,
@@ -1261,17 +1261,20 @@ private object DownloadIndex {
                 put("index", episode.index)
                 put("title", episode.title)
                 put("comments", episode.commentCount)
+                if (episode.albumId.isNotEmpty()) put("albumId", episode.albumId)
             }) }
         })
     }
 
     private fun JSONObject.detail(): DramaDetail {
+        val seriesId = getString("id")
         val rows = getJSONArray("episodes")
         val episodes = List(rows.length()) { i ->
             val row = rows.getJSONObject(i)
-            Episode(row.getString("id"), row.getInt("index"), row.getString("title"), row.optLong("comments"))
+            Episode(row.getString("id"), row.getInt("index"), row.getString("title"), row.optLong("comments"),
+                albumId = row.optString("albumId")).also { it.checkSeries(seriesId) }
         }
-        return DramaDetail(getString("id"), getString("title"), getString("cover"), getString("summary"), episodes)
+        return DramaDetail(seriesId, getString("title"), getString("cover"), getString("summary"), episodes)
     }
 
     private fun JSONObject.optional(key: String) = if (isNull(key)) null else getString(key)

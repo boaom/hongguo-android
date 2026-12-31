@@ -9,6 +9,7 @@ import com.hongguo.account.protocol.CloudFavorite
 import com.hongguo.account.protocol.CloudProfile
 import com.hongguo.account.protocol.CloudProgress
 import com.hongguo.account.protocol.CloudReservation
+import com.hongguo.account.protocol.FavoriteFolder
 import com.hongguo.account.protocol.GuessBatch
 import com.hongguo.account.protocol.GuessCursor
 import com.hongguo.account.protocol.GuessCard
@@ -18,6 +19,8 @@ import com.hongguo.account.protocol.Series
 import com.hongguo.account.protocol.WebLogin
 import com.hongguo.android.DramaCard
 import com.hongguo.android.LibraryEntry
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -94,6 +97,13 @@ class AccountRepositoryTest {
         var writeError: Exception? = null
         var uploadError: Exception? = null
         var favoritesValue = emptyList<CloudFavorite>()
+        var folderValue: List<FavoriteFolder>? = emptyList()
+        var beforeFolderReturn: (() -> Unit)? = null
+        override fun favoriteFolders(credentials: AccountCredentials, ownerId: String, shelf: List<CloudFavorite>): List<FavoriteFolder> {
+            assertEquals(profileValue.id, ownerId)
+            beforeFolderReturn?.invoke()
+            return folderValue ?: throw java.io.IOException("unavailable")
+        }
         var historyValue = emptyList<CloudProgress>()
         var reservationsValue = emptyList<CloudReservation>()
         var setFavoriteCalls = 0
@@ -104,6 +114,22 @@ class AccountRepositoryTest {
         var beforeFavoriteWrite: (() -> Unit)? = null
         var beforeFavoriteReadReturn: (() -> Unit)? = null
         var applyFavorite = true
+        var followed = false
+        var followReads = 0
+        val followWrites = mutableListOf<Boolean>()
+        var onFollowRead: (() -> Unit)? = null
+        var onFollowWrite: (Boolean) -> Unit = { followed = it }
+        override fun isFollowing(credentials: AccountCredentials, id: String, beforeExecute: () -> Unit): Boolean {
+            beforeExecute()
+            followReads++
+            onFollowRead?.invoke()
+            return followed
+        }
+        override fun setFollowing(credentials: AccountCredentials, id: String, add: Boolean, beforeExecute: () -> Unit) {
+            beforeExecute()
+            followWrites += add
+            onFollowWrite(add)
+        }
         val profileCredentials = mutableListOf<AccountCredentials>()
         var historyCalls = 0
         var favoritesCalls = 0
@@ -164,6 +190,137 @@ class AccountRepositoryTest {
     private fun signedStore(cache: AccountCache = AccountCache()) = MemoryStore(AccountDisk(credentials, CloudProfile(uid, "测试账号"), mapOf(uid to cache)))
 
     private val upcomingWork get() = com.hongguo.account.protocol.RelatedWork(series, "第2季", true, 2)
+
+    @Test fun directFollowingReadsBeforeWritingOnceAndConfirmsBothDirections() = runTest {
+        val api = Gateway()
+        val store = signedStore()
+        val repo = repository(store, api); runCurrent()
+        val owner = checkNotNull(repo.ownerKey)
+        assertNull(repo.syncFollowing(card.id, null, owner))
+        assertEquals(FollowingStatus(false), repo.state.value.followingStatus[card.id])
+        assertTrue(api.followWrites.isEmpty())
+        api.onFollowWrite = { add ->
+            assertTrue(repo.state.value.followingStatus.getValue(card.id).busy)
+            assertEquals(add, store.value.accounts.getValue(uid).pendingFollowing[card.id])
+            api.followed = add
+        }
+        for (target in listOf(true, false)) {
+            val reads = api.followReads
+            val first = async { repo.syncFollowing(card.id, target, owner) }
+            val second = async { repo.syncFollowing(card.id, target, owner) }
+            assertEquals(target, first.await())
+            assertNull(second.await())
+            assertEquals(reads + 2, api.followReads)
+            assertEquals(FollowingStatus(target), repo.state.value.followingStatus[card.id])
+            assertTrue(repo.state.value.pendingFollowing.isEmpty())
+            assertEquals(target, repo.syncFollowing(card.id, target, owner))
+            assertEquals(reads + 3, api.followReads)
+        }
+        assertEquals(listOf(true, false), api.followWrites)
+        assertEquals(0, api.setFavoriteCalls)
+        assertTrue(api.reserved.isEmpty())
+    }
+
+    @Test fun unconfirmedCancellationSurvivesRestartAndOnlyReadsUntilItMatches() = runTest {
+        val api = Gateway().apply {
+            followed = true
+            onFollowWrite = { throw IOException("lost reply") }
+        }
+        val store = signedStore()
+        val repo = repository(store, api); runCurrent()
+        assertNull(repo.syncFollowing(card.id, false, checkNotNull(repo.ownerKey)))
+        assertEquals(false, repo.state.value.pendingFollowing[card.id])
+        val restored = MemoryStore(AccountDiskCodec.decode(AccountDiskCodec.encode(store.value)))
+        val reopened = repository(restored, api); runCurrent()
+        val owner = checkNotNull(reopened.ownerKey)
+        assertEquals(false, reopened.state.value.pendingFollowing[card.id])
+        assertNull(reopened.syncFollowing(card.id, true, owner))
+        assertEquals(false, reopened.state.value.pendingFollowing[card.id])
+        api.followed = false
+        assertEquals(false, reopened.syncFollowing(card.id, null, owner))
+        assertEquals(listOf(false), api.followWrites)
+        assertTrue(restored.value.accounts.getValue(uid).pendingFollowing.isEmpty())
+    }
+
+    @Test fun followingCanConfirmLostReplyOrExplicitlyReleaseGuardWithoutWritingAgain() = runTest {
+        val store = signedStore()
+        val api = Gateway().apply {
+            onFollowWrite = { followed = it; throw IOException("lost reply") }
+        }
+        val repo = repository(store, api); runCurrent()
+        val owner = checkNotNull(repo.ownerKey)
+        assertEquals(true, repo.syncFollowing(card.id, true, owner))
+        api.onFollowWrite = {}
+        assertNull(repo.syncFollowing(card.id, false, owner))
+        repo.discardFollowingCheck(card.id, "other"); runCurrent()
+        assertEquals(false, repo.state.value.pendingFollowing[card.id])
+        repo.discardFollowingCheck(card.id, owner); runCurrent()
+        assertTrue(repo.state.value.pendingFollowing.isEmpty())
+        assertTrue(store.value.accounts.getValue(uid).pendingFollowing.isEmpty())
+        assertEquals(listOf(true, false), api.followWrites)
+    }
+
+    @Test fun followingRejectsInvalidReadsUnavailableStorageAndDefiniteBusinessErrors() = runTest {
+        val api = Gateway()
+        val store = signedStore()
+        val repo = repository(store, api); runCurrent()
+        val owner = checkNotNull(repo.ownerKey)
+        assertNull(repo.syncFollowing("9223372036854775808", true, owner))
+        assertNull(repo.syncFollowing(card.id, true, "other"))
+        assertEquals(0, api.followReads)
+        api.onFollowRead = { throw IOException("private") }
+        assertNull(repo.syncFollowing(card.id, true, owner))
+        assertNull(repo.state.value.followingStatus.getValue(card.id).followed)
+        assertFalse(repo.state.value.followingStatus.getValue(card.id).message.orEmpty().contains("private"))
+        api.onFollowRead = null
+        store.failSave = true
+        assertNull(repo.syncFollowing(card.id, true, owner))
+        assertTrue(api.followWrites.isEmpty())
+        store.failSave = false
+        api.onFollowWrite = { throw AccountProtocolException("private", 101144, businessRefusal = true) }
+        assertNull(repo.syncFollowing(card.id, true, owner))
+        assertTrue(repo.state.value.followingStatus.getValue(card.id).message.orEmpty().contains("101144"))
+        assertTrue(repo.state.value.pendingFollowing.isEmpty())
+        assertEquals(listOf(true), api.followWrites)
+    }
+
+    @Test fun switchingSessionDuringFollowingReadCannotWriteOrUpdateANewProfile() = runTest {
+        val api = Gateway()
+        val repo = repository(signedStore(), api); runCurrent()
+        val owner = checkNotNull(repo.ownerKey)
+        api.onFollowRead = { repo.logout() }
+        val action = async { repo.syncFollowing(card.id, true, owner) }
+        try { assertNull(action.await()) } catch (_: CancellationException) { /* Session closed. */ }
+        assertTrue(api.followWrites.isEmpty())
+        assertTrue(repo.state.value.followingStatus.isEmpty())
+        api.onFollowRead = null
+        api.profileValue = CloudProfile("7300000000000000022", "另一账号")
+        repo.importCookie("sessionid=test-alternate"); runCurrent()
+        assertNotNull(repo.ownerKey)
+        assertNull(repo.syncFollowing(card.id, true, owner))
+        assertTrue(repo.state.value.pendingFollowing.isEmpty())
+        assertTrue(repo.state.value.followingStatus.isEmpty())
+        assertTrue(api.followWrites.isEmpty())
+    }
+
+    @Test fun followingGuardsRemainPrivateWhenLoginExpiresDuringSubmission() = runTest {
+        val store = signedStore()
+        val api = Gateway().apply {
+            onFollowWrite = { throw AccountProtocolException("expired", 1003, requiresLogin = true) }
+        }
+        val repo = repository(store, api); runCurrent()
+        assertNull(repo.syncFollowing(card.id, true, checkNotNull(repo.ownerKey)))
+        assertTrue(repo.state.value.sessionExpired)
+        assertNull(repo.ownerKey)
+        assertTrue(repo.state.value.pendingFollowing.isEmpty())
+        assertEquals(true, store.value.accounts.getValue(uid).pendingFollowing[card.id])
+        api.profileValue = CloudProfile("7300000000000000022", "另一账号")
+        repo.importCookie("sessionid=test-alternate"); runCurrent()
+        assertNotNull(repo.ownerKey)
+        assertTrue(repo.state.value.pendingFollowing.isEmpty())
+        assertTrue(repo.state.value.followingStatus.isEmpty())
+        assertEquals(listOf(true), api.followWrites)
+    }
 
     @Test fun restoredSmsSessionKeepsItsOriginalDeviceForCloudWrites() = runTest {
         val previous = credentials.copy(deviceId = "7600000000000000001", installId = "7700000000000000001",
@@ -475,6 +632,64 @@ class AccountRepositoryTest {
         repo.refresh(); repo.refresh(); runCurrent()
         assertEquals(4, attempts)
         assertFalse(repo.state.value.localReadFailed)
+        assertNotNull(repo.ownerKey)
+    }
+
+    @Test fun coldTvKeystoreCanRecoverAfterTheOrdinaryReadWindowWithoutRescanning() = runTest {
+        var attempts = 0
+        val store = signedStore().apply {
+            onLoad = { if (++attempts < 4) throw AccountReadFailure(AccountReadStage.KEYSTORE) }
+        }
+        val api = Gateway()
+        val repo = repository(store, api)
+        advanceTimeBy(2_999); runCurrent()
+        assertEquals(AccountSessionStatus.RESTORING, repo.state.value.sessionStatus)
+        repo.startQrLogin()
+        assertNull(repo.state.value.qrBytes)
+        assertEquals(0, store.writes + store.erases)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(4, attempts)
+        assertEquals(credentials, api.profileCredentials.single())
+        assertNotNull(repo.ownerKey)
+    }
+
+    @Test fun firstAuthenticationFailureRetriesBeforeUsingAnyCredentials() = runTest {
+        var attempts = 0
+        val store = signedStore().apply {
+            onLoad = { if (++attempts == 1) throw AccountReadFailure(AccountReadStage.INTEGRITY) }
+        }
+        val api = Gateway()
+        val repo = repository(store, api)
+        advanceTimeBy(249); runCurrent()
+        assertEquals(1, attempts)
+        assertEquals(AccountSessionStatus.RESTORING, repo.state.value.sessionStatus)
+        assertNull(repo.ownerKey)
+        assertTrue(api.profileCredentials.isEmpty())
+        assertEquals(0, store.writes + store.erases)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(credentials, api.profileCredentials.single())
+        assertNotNull(repo.ownerKey)
+        assertNull(repo.state.value.loginDiagnostic)
+    }
+
+    @Test fun failedAuthenticationIsReportedLocallyWithoutLosingTheSavedSnapshot() = runTest {
+        var attempts = 0
+        val store = signedStore().apply {
+            onLoad = { attempts++; throw AccountReadFailure(AccountReadStage.INTEGRITY) }
+        }
+        val api = Gateway()
+        val repo = repository(store, api)
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(2, attempts)
+        assertTrue(repo.state.value.localReadFailed)
+        assertEquals("ACCOUNT_LOCAL_INTEGRITY", repo.state.value.loginDiagnostic)
+        assertTrue(api.profileCredentials.isEmpty())
+        assertEquals(0, store.writes + store.erases)
+        assertEquals(credentials, store.value.credentials)
+        store.onLoad = null
+        repo.refresh(); runCurrent()
+        assertNull(repo.state.value.loginDiagnostic)
         assertNotNull(repo.ownerKey)
     }
 
@@ -1006,6 +1221,111 @@ class AccountRepositoryTest {
         assertTrue(store.writes > writes)
     }
 
+    @Test fun backgroundUploadFailureKeepsActionFeedbackAndThrottlesRepeatedPlayerFlushes() = runTest {
+        val store = signedStore(AccountCache(syncEnabled = true))
+        val api = Gateway().apply { uploadError = IOException("private-url") }
+        val repo = repository(store, api); runCurrent()
+        val owner = repo.ownerKey
+        repo.reportProgress(entry, 60000, false, owner); runCurrent()
+        assertNull(repo.state.value.message)
+        assertEquals("上报时网络连接失败", repo.state.value.progressUploadError)
+        repo.setFavorite(card, true, owner); runCurrent()
+        val feedback = repo.state.value.message
+        assertNotNull(feedback)
+        repeat(3) { index ->
+            repo.reportProgress(entry.copy(positionMs = 14000L + index * 2000), 60000, true, owner)
+            repo.flushProgress(owner)
+            runCurrent()
+        }
+        advanceTimeBy(14_999); runCurrent()
+        assertEquals(1, api.uploaded.size)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(listOf(12000L, 18000L), api.uploaded.map { it.position })
+        assertEquals(feedback, repo.state.value.message)
+        assertEquals(1, repo.state.value.pendingProgressCount)
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(2, api.uploaded.size)
+    }
+
+    @Test fun manualRetryCanBypassFailureCooldownAndClearsOnlyTheProgressError() = runTest {
+        val store = signedStore(AccountCache(syncEnabled = true))
+        val api = Gateway().apply {
+            uploadError = AccountProtocolException("private-response", errorCode = 101144, businessRefusal = true)
+        }
+        val repo = repository(store, api); runCurrent()
+        repo.reportProgress(entry, 60000, false, repo.ownerKey); runCurrent()
+        assertEquals("云端拒绝上报（错误码 101144）", repo.state.value.progressUploadError)
+        assertNull(repo.state.value.message)
+        repo.reportProgress(entry.copy(positionMs = 22000), 60000, true, repo.ownerKey); runCurrent()
+        assertEquals(1, api.uploaded.size)
+        api.uploadError = null
+        repo.flushProgress(repo.ownerKey, manual = true); runCurrent()
+        assertEquals(22000L, api.uploaded.last().position)
+        assertEquals(0, repo.state.value.pendingProgressCount)
+        assertNull(repo.state.value.progressUploadError)
+        advanceTimeBy(30_000); runCurrent()
+        assertEquals(2, api.uploaded.size)
+    }
+
+    @Test fun oldFailedSeriesCannotBlockNewPlaybackAndExpiredLoginStillStopsSync() = runTest {
+        val old = PendingProgress(entry.copy(updatedAt = 1600000000000), 60000, 1)
+        val store = signedStore(AccountCache(syncEnabled = true, pending = mapOf(card.id to old)))
+        val api = Gateway().apply { uploadError = AccountProtocolException("rejected", 101144, businessRefusal = true) }
+        val repo = repository(store, api); runCurrent()
+        val other = entry.copy(card = card.copy(id = "7300000000000000002"), episodeId = "7400000000000000002")
+        api.onUpload = { api.uploadError = if (api.uploaded.last().series.id == card.id) IOException("failed") else null }
+        repo.reportProgress(other, 60000, false, repo.ownerKey)
+        advanceTimeBy(15000); runCurrent()
+        assertEquals(listOf(card.id, other.card.id, card.id), api.uploaded.map { it.series.id })
+        assertEquals(mapOf(card.id to old), store.value.accounts.getValue(uid).pending)
+        api.onUpload = null
+        api.uploadError = AccountProtocolException("expired", 1003, requiresLogin = true)
+        repo.flushProgress(repo.ownerKey, manual = true); runCurrent()
+        assertTrue(repo.state.value.sessionExpired)
+        assertTrue(repo.state.value.message.orEmpty().contains("重新登录"))
+        assertNull(repo.state.value.progressUploadError)
+    }
+
+    @Test fun restoredAcknowledgementCannotEraseANewerObservationWithTheSameRevision() = runTest {
+        val restored = PendingProgress(entry, 60000, 1)
+        val store = signedStore(AccountCache(syncEnabled = true, pending = mapOf(card.id to restored)))
+        val api = Gateway()
+        val repo = repository(store, api)
+        api.onUpload = {
+            api.onUpload = null
+            repo.reportProgress(entry.copy(positionMs = 20000), 60000, false, repo.ownerKey)
+            // Persist the first observation of this process before the restored request returns.
+            runCurrent()
+            assertEquals(20000L, store.value.accounts.getValue(uid).pending.getValue(card.id).entry.positionMs)
+        }
+        runCurrent()
+        assertEquals(20000L, store.value.accounts.getValue(uid).pending.getValue(card.id).entry.positionMs)
+        advanceTimeBy(15000); runCurrent()
+        assertEquals(listOf(12000L, 20000L), api.uploaded.map { it.position })
+        assertTrue(store.value.accounts.getValue(uid).pending.isEmpty())
+    }
+
+    @Test fun finalPauseDuringAFailedUploadIsSentAfterCooldownWithoutAnotherPlaybackEvent() = runTest {
+        val store = signedStore(AccountCache(syncEnabled = true))
+        val api = Gateway().apply { uploadError = IOException("network") }
+        val repo = repository(store, api); runCurrent()
+        api.onUpload = {
+            api.onUpload = null
+            repo.reportProgress(entry.copy(positionMs = 34000), 60000, true, repo.ownerKey)
+            runCurrent()
+        }
+        repo.reportProgress(entry, 60000, false, repo.ownerKey); runCurrent()
+        assertNotNull(repo.state.value.progressUploadError)
+        assertEquals(34000L, store.value.accounts.getValue(uid).pending.getValue(card.id).entry.positionMs)
+        api.uploadError = null
+        advanceTimeBy(14_999); runCurrent()
+        assertEquals(1, api.uploaded.size)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(listOf(12000L, 34000L), api.uploaded.map { it.position })
+        assertNull(repo.state.value.progressUploadError)
+        assertEquals(0, repo.state.value.pendingProgressCount)
+    }
+
     @Test fun forceFlushExpeditesWaitingTimerWithoutReplayingAnInflightWrite() = runTest {
         val store = signedStore(); val api = Gateway()
         val repo = repository(store, api); runCurrent(); repo.setSyncEnabled(true)
@@ -1085,6 +1405,54 @@ class AccountRepositoryTest {
         assertNull(repo.state.value.favoriteRemovalIssue)
     }
 
+    @Test fun confirmedRemovalClearsEveryOldMembershipBeforeReaddingWithoutReadingFoldersAgain() = runTest {
+        val store = signedStore()
+        val other = CloudFavorite(Series("7300000000000000002", "另一部"), 1699999999999)
+        val original = listOf(CloudFavorite(series, 1700000000000), other)
+        val folders = listOf(
+            FavoriteFolder("32", "喜欢", setOf(card.id, other.series.id)),
+            FavoriteFolder("33", "周末", setOf(card.id), partial = true),
+        )
+        val api = Gateway().apply {
+            favoritesValue = original
+            folderValue = folders
+            applyFavorite = false
+        }
+        val repo = repository(store, api)
+        runCurrent()
+        assertEquals(folders, repo.state.value.favoriteFolders)
+        api.beforeFolderReturn = { fail("Write confirmation must not fetch folders") }
+        api.beforeFavoriteWrite = { api.favoritesValue = listOf(other) }
+        repo.setFavorite(card, false)
+        runCurrent()
+        val expected = listOf(folders[0].copy(seriesIds = setOf(other.series.id)), folders[1].copy(seriesIds = emptySet()))
+        assertEquals(expected, repo.state.value.favoriteFolders)
+        assertEquals(expected, store.value.accounts.getValue(uid).favoriteFolders)
+        api.beforeFavoriteWrite = { api.favoritesValue = original }
+        repo.setFavorite(card, true)
+        runCurrent()
+        assertEquals(2, api.setFavoriteCalls)
+        assertTrue(repo.state.value.favorites.any { it.card.id == card.id })
+        assertEquals(expected, repo.state.value.favoriteFolders)
+    }
+
+    @Test fun preflightNoticesAnExternalRemovalBeforeReaddingToTheShelf() = runTest {
+        val folder = FavoriteFolder("32", "喜欢", setOf(card.id))
+        val api = Gateway().apply {
+            favoritesValue = listOf(CloudFavorite(series, 1700000000000))
+            folderValue = listOf(folder)
+        }
+        val repo = repository(signedStore(), api)
+        runCurrent()
+        assertEquals(listOf(folder), repo.state.value.favoriteFolders)
+        api.favoritesValue = emptyList()
+        repo.setFavorite(card, true)
+        runCurrent()
+        assertEquals(1, api.setFavoriteCalls)
+        assertEquals(card.id, repo.state.value.favorites.single().card.id)
+        assertEquals(listOf(folder.copy(seriesIds = emptySet())), repo.state.value.favoriteFolders)
+    }
+
     @Test fun hiddenRemovalSurvivesRefreshAndRestartUntilExplicitlyFavoritedAgain() = runTest {
         for (stillOnShelf in listOf(true, false)) {
             val store = signedStore(); val api = Gateway().apply { applyFavorite = false }
@@ -1133,13 +1501,16 @@ class AccountRepositoryTest {
     }
 
     @Test fun recheckingAnEventuallyRemovedFavoriteClosesThePromptWithoutAnotherWrite() = runTest {
-        val api = Gateway().apply { applyFavorite = false }
+        val folder = FavoriteFolder("32", "喜欢", setOf(card.id))
+        val api = Gateway().apply { applyFavorite = false; folderValue = listOf(folder) }
         val repo = attemptRemoval(signedStore(), api)
         val issue = requireNotNull(repo.state.value.favoriteRemovalIssue)
+        assertEquals(listOf(folder), repo.state.value.favoriteFolders)
         api.favoritesValue = emptyList()
         repo.resolveFavorite(card.id, issue); runCurrent()
         assertNull(repo.state.value.favoriteRemovalIssue)
         assertTrue(repo.state.value.favorites.isEmpty())
+        assertEquals(listOf(folder.copy(seriesIds = emptySet())), repo.state.value.favoriteFolders)
         assertTrue(repo.state.value.favoriteUncertainIds.isEmpty())
         assertTrue(repo.state.value.hiddenFavoriteIds.isEmpty())
         assertEquals(1, api.setFavoriteCalls)
@@ -1238,6 +1609,102 @@ class AccountRepositoryTest {
         assertEquals(card, saved.card)
         assertEquals(1700000000123L, saved.updatedAt)
         assertEquals(1, api.setFavoriteCalls)
+    }
+
+    @Test fun favoriteRefreshCorrectsAnInflatedCachedCountAndKeepsItWhenDetailsAreMissing() = runTest {
+        val cached = LibraryEntry(card.copy(episodeCount = 300), updatedAt = 1700000000123L)
+        val store = signedStore(AccountCache(favorites = listOf(cached)))
+        val api = Gateway().apply {
+            favoritesValue = listOf(CloudFavorite(series.copy(badge = "全 167 集"), cached.updatedAt))
+        }
+        val repo = repository(store, api); runCurrent()
+        val corrected = cached.copy(card = card.copy(episodeCount = 167))
+        assertEquals(corrected, repo.state.value.favorites.single())
+        api.favoritesValue = listOf(CloudFavorite(Series(card.id, "剧集 ${card.id}"), cached.updatedAt))
+        repo.refresh(); runCurrent()
+        assertEquals(corrected, store.value.accounts.getValue(uid).favorites.single())
+        assertEquals(0, api.setFavoriteCalls)
+    }
+
+    @Test fun readsAnEmptyFolderEvenWithoutAnyFavoritesAndPreservesItOffline() = runTest {
+        val folder = FavoriteFolder("32", "周末", emptySet())
+        val api = Gateway().apply { folderValue = listOf(folder) }
+        val repo = repository(signedStore(), api)
+        runCurrent()
+        assertTrue(repo.state.value.favorites.isEmpty())
+        assertEquals(listOf(folder), repo.state.value.favoriteFolders)
+        api.folderValue = null
+        repo.refresh(); runCurrent()
+        assertTrue(repo.state.value.foldersUnavailable)
+        assertEquals(listOf(folder), repo.state.value.favoriteFolders)
+        api.folderValue = emptyList()
+        repo.refresh(); runCurrent()
+        assertFalse(repo.state.value.foldersUnavailable)
+        assertTrue(repo.state.value.favoriteFolders.isEmpty())
+    }
+
+    @Test fun aFailedDetailReadKeepsOnlyPriorMembersStillOnTheShelfAndAConfirmedEmptyClearsThem() = runTest {
+        val folder = FavoriteFolder("32", "周末", setOf(card.id))
+        val store = signedStore()
+        val api = Gateway().apply {
+            favoritesValue = listOf(CloudFavorite(series, 1700000000000))
+            folderValue = listOf(folder)
+        }
+        val repo = repository(store, api)
+        runCurrent()
+        val unavailable = folder.copy(seriesIds = emptySet(), partial = true, detailUnavailable = true)
+        api.folderValue = listOf(unavailable)
+        repo.refresh(); runCurrent()
+        assertEquals(setOf(card.id), repo.state.value.favoriteFolders.single().seriesIds)
+        assertTrue(repo.state.value.favoriteFolders.single().partial)
+        val restored = AccountDiskCodec.decode(AccountDiskCodec.encode(store.value)).accounts.getValue(uid)
+        assertEquals(repo.state.value.favoriteFolders, restored.favoriteFolders)
+        api.folderValue = listOf(folder.copy(seriesIds = emptySet()))
+        repo.refresh(); runCurrent()
+        assertEquals(folder.copy(seriesIds = emptySet()), repo.state.value.favoriteFolders.single())
+        assertEquals(1, repo.state.value.favorites.size)
+    }
+
+    @Test fun foldersSurviveOfflineRefreshAndAreNeverShownToGuestsOrWrittenToTheServer() = runTest {
+        val folder = FavoriteFolder("32", "喜欢", setOf(card.id))
+        val store = signedStore()
+        val api = Gateway().apply {
+            favoritesValue = listOf(CloudFavorite(series, 1700000000000))
+            folderValue = listOf(folder)
+        }
+        val repo = repository(store, api)
+        runCurrent()
+        assertEquals(listOf(folder), repo.state.value.favoriteFolders)
+        assertEquals(listOf(folder), AccountDiskCodec.decode(AccountDiskCodec.encode(store.value)).accounts.getValue(uid).favoriteFolders)
+        api.folderValue = null
+        repo.refresh(); runCurrent()
+        assertEquals(listOf(folder), repo.state.value.favoriteFolders)
+        assertTrue(repo.state.value.foldersUnavailable)
+        assertNull(repo.state.value.favoritesError)
+        assertEquals(card.id, repo.state.value.favorites.single().card.id)
+        repo.logout(); runCurrent()
+        assertTrue(repo.state.value.favoriteFolders.isEmpty())
+        assertEquals(0, api.setFavoriteCalls)
+    }
+
+    @Test fun optionalFoldersNeverDelayTheShelfOrReturnAfterLogout() = runTest {
+        val store = signedStore()
+        val api = Gateway().apply {
+            favoritesValue = listOf(CloudFavorite(series, 1700000000000))
+            folderValue = listOf(FavoriteFolder("32", "喜欢", setOf(card.id)))
+        }
+        val repo = repository(store, api)
+        var reached = false
+        api.beforeFolderReturn = {
+            assertEquals(card.id, repo.state.value.favorites.single().card.id)
+            reached = true
+            repo.logout()
+        }
+        runCurrent()
+        assertTrue(reached)
+        assertNull(repo.state.value.profile)
+        assertTrue(repo.state.value.favoriteFolders.isEmpty())
+        assertTrue(repo.state.value.favorites.isEmpty())
     }
 
     @Test fun oldFavoriteListReadCannotOverrideAConfirmedNewShelf() = runTest {

@@ -11,11 +11,10 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.hongguo.android"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 36
-        versionCode = providers.gradleProperty("appVersionCode").orElse("67").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("0.9.4-beta.3").get()
-        // 更新源指向自己的仓库，避免弹出上游更新提示（签名与分发渠道不同）。
+        versionCode = providers.gradleProperty("appVersionCode").orElse("70").get().toInt()
+        versionName = providers.gradleProperty("appVersionName").orElse("0.9.4-beta.6").get()
         buildConfigField("String", "UPDATE_REPOSITORY", "\"boaom/hongguo-android\"")
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"https://github.com/boaom/hongguo-android/releases/latest/download/update.json\"")
         testInstrumentationRunner = "com.hongguo.android.HongguoTestRunner"
@@ -75,7 +74,8 @@ android {
 }
 
 dependencies {
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    // API 24–25 lack the java.nio.file APIs used by playback and cache storage.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(platform("androidx.compose:compose-bom:2025.08.00"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.ui:ui")

@@ -4,6 +4,7 @@ package com.hongguo.android
 import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -133,6 +134,7 @@ class ImmersivePlaybackResumeTest {
         val streamCache = File(requireNotNull(Config.str("runtime.data_dir", null)), "stream-cache").apply { mkdirs() }
         val model = compose.runOnIdle { ViewModelProvider(compose.activity)[HongguoViewModel::class.java] }
         val preferences = model.state.value
+        val landscape = compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val quality = preferences.playbackQuality.takeIf { it.isNotEmpty() }?.let { "$it.exact" } ?: "best.resolution"
         val files = listOf(first, second).map { streamCache.resolve("${it.id}_$quality.play.mp4") }
         var stopWatchingSurface = {}
@@ -143,8 +145,9 @@ class ImmersivePlaybackResumeTest {
             compose.runOnIdle {
                 model.setThemeStyle(AppThemeStyle.IMMERSIVE)
                 model.setAutoPlayNext(false)
+                model.setDefaultMuted(true)
                 model.setPlaybackSpeed(1.25f)
-                model.setPlayerAspectMode(PlayerAspectMode.ZOOM)
+                model.setPlayerAspectMode(PlayerAspectMode.ZOOM, landscape)
                 model.setPreloadNext(false)
                 model.setDanmakuEnabled(false)
                 // Simulate losing the original preview source while this recommendation list is still open.
@@ -168,8 +171,14 @@ class ImmersivePlaybackResumeTest {
             val previewSurface = awaitPlayingSurface { !model.state.value.playerOpen }
             val preview = previewSurface.player
             compose.runOnIdle {
+                assertEquals(0f, preview.volume, 0f)
                 assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, previewSurface.view.resizeMode)
                 assertTrue("A newly prepared source must start at the previous feed checkpoint", preview.currentPosition >= 5_200L)
+            }
+            compose.onNodeWithTag("immersive_sound").performClick()
+            compose.runOnIdle {
+                assertEquals(1f, preview.volume, 0f)
+                assertTrue(model.state.value.defaultMuted)
             }
             var surfaceDestroyed = false
             val surfaceListener = object : SurfaceHolder.Callback {
@@ -202,6 +211,7 @@ class ImmersivePlaybackResumeTest {
                 assertEquals(AspectRatioFrameLayout.RESIZE_MODE_ZOOM, fullscreenSurface.view.resizeMode)
                 assertFalse("Opening full screen must not destroy the video surface", surfaceDestroyed)
                 assertSame("Opening full screen must reuse the buffered preview player", preview, fullscreen)
+                assertEquals(1f, fullscreen.volume, 0f)
                 assertEquals("Opening full screen must keep the active media item", previewMediaId, fullscreen.currentMediaItem?.mediaId)
                 assertFalse("The ready media must not buffer again during this handoff", bufferedAgain)
                 assertTrue("The full player must resume from the preview position", fullscreen.currentPosition >= playableAt - 400L)
@@ -210,6 +220,8 @@ class ImmersivePlaybackResumeTest {
                 model.togglePlaybackSpeedLock(requireNotNull(model.state.value.video).requestId)
             }
             compose.waitUntil(5_000) { compose.runOnIdle { fullscreen.playbackParameters.speed == 2f } }
+            compose.onNodeWithTag("player_sound").performClick()
+            compose.runOnIdle { assertEquals(0f, fullscreen.volume, 0f) }
             compose.runOnIdle { model.playEpisode(1) }
 
             val secondSurface = awaitPlayingSurface {
@@ -217,6 +229,7 @@ class ImmersivePlaybackResumeTest {
             }
             val secondPlayer = secondSurface.player
             compose.runOnIdle {
+                assertEquals(0f, secondPlayer.volume, 0f)
                 assertEquals(2f, model.state.value.effectivePlaybackSpeed, .001f)
                 assertEquals(2f, secondPlayer.playbackParameters.speed, .001f)
                 assertEquals(1.25f, model.state.value.playbackSpeed, .001f)
@@ -234,6 +247,7 @@ class ImmersivePlaybackResumeTest {
                 assertEquals(1f, resumed.playbackParameters.speed, .001f)
                 assertFalse("Returning to the feed must not destroy the video surface", surfaceDestroyed)
                 assertSame("Returning to the same feed card must retain the last full-screen player", secondPlayer, resumed)
+                assertEquals(0f, resumed.volume, 0f)
                 assertEquals("The feed must keep the second episode's media item", secondMediaId, resumed.currentMediaItem?.mediaId)
                 assertTrue("The feed must keep the second episode's position", resumed.currentPosition >= closingAt - 400L)
             }
@@ -265,8 +279,10 @@ class ImmersivePlaybackResumeTest {
                 model.removeHistory(card.id)
                 model.setThemeStyle(preferences.themeStyle)
                 model.setPlaybackSpeed(preferences.playbackSpeed)
-                model.setPlayerAspectMode(preferences.playerAspectMode)
+                model.setPlayerAspectMode(preferences.playerAspectMode(landscape), landscape)
                 model.setAutoPlayNext(preferences.autoPlayNext)
+                model.setDefaultMuted(preferences.defaultMuted)
+                model.setSessionSoundEnabled(preferences.sessionSoundEnabled)
                 model.setPreloadNext(preferences.preloadNext)
                 model.setDanmakuEnabled(preferences.danmaku.enabled)
             }

@@ -1,6 +1,7 @@
 package com.hongguo.android
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +63,7 @@ internal fun CloudLibraryContent(
 ) {
     val state by accountModel.state.collectAsStateWithLifecycle()
     val owner = accountModel.ownerKey
+    val folderFilter = rememberFavoriteFolderFilter(owner, state)
     LaunchedEffect(owner, state.sessionStatus) {
         if (owner != null && state.sessionStatus == AccountSessionStatus.LOGGED_IN && !state.busy) accountModel.refresh()
     }
@@ -86,7 +88,7 @@ internal fun CloudLibraryContent(
                     TextButton(onClick = onSignIn) { Text("账号管理", fontSize = 14.sp) }
                 }
             }
-            cloudLibraryItems(state, accountModel, onOpenLibrary, { removeTarget = it }, showTitle = false)
+            cloudLibraryItems(state, accountModel, onOpenLibrary, { removeTarget = it }, folderFilter, showTitle = false)
         } else {
             item {
                 Column(
@@ -154,12 +156,14 @@ internal fun LazyListScope.cloudLibraryItems(
     accountModel: AccountViewModel,
     onOpenLibrary: (LibraryEntry) -> Unit,
     onRemove: (LibraryEntry) -> Unit,
+    folderFilter: FavoriteFolderFilter,
     showTitle: Boolean = true,
     showHeaderRefresh: Boolean = true,
     horizontalPadding: Dp = 0.dp,
 ) {
     val selectedIndex = cloudLibrarySections.indexOfFirst { it.first == state.selectedSection }.coerceAtLeast(0)
     val selectedSection = cloudLibrarySections[selectedIndex].first
+    val folder = folderFilter.current.takeIf { state.selectedSection == AccountSection.FAVORITES }
     val counts = mapOf(
         AccountSection.FAVORITES to state.favorites.size,
         AccountSection.LIKES to state.likes.size,
@@ -238,6 +242,10 @@ internal fun LazyListScope.cloudLibraryItems(
                     Text(it, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp).testTag("account_stats"))
                 }
             }
+            if (state.selectedSection == AccountSection.FAVORITES && (folderFilter.folders.isNotEmpty() || folderFilter.unavailable)) {
+                val cloudIds = remember(state.favorites) { state.favorites.mapTo(hashSetOf()) { it.card.id } }
+                FavoriteFolderBar(folderFilter, state.favorites.size, cloudIds, horizontalPadding = 0.dp)
+            }
             Spacer(Modifier.height(14.dp))
         }
     }
@@ -245,7 +253,11 @@ internal fun LazyListScope.cloudLibraryItems(
     val (rawEntries, error, emptyMessage) = when (selectedSection) {
         AccountSection.LIKES -> Triple(state.likes, state.likesError, "暂时没有读取到点赞作品")
         AccountSection.RESERVATIONS -> Triple(state.reservations, state.reservationsError, "暂时没有读取到预约作品")
-        else -> Triple(state.favorites, state.favoritesError, "暂时没有读取到收藏作品")
+        else -> Triple(
+            if (folder == null) state.favorites else state.favorites.filter { it.card.id in folder.seriesIds },
+            state.favoritesError,
+            folder?.emptyMessage() ?: "暂时没有读取到收藏作品",
+        )
     }
     val entries = if (selectedSection == AccountSection.RESERVATIONS) {
         rawEntries.sortedWith(
@@ -287,7 +299,7 @@ internal fun LazyListScope.cloudLibraryItems(
                         favoriteBusy = entry.card.id in state.favoriteBusyIds,
                         modifier = Modifier.fillMaxWidth(),
                         onOpen = { onOpenLibrary(entry) },
-                        onRemove = { onRemove(entry) },
+                        onRemove = if (folder == null) { { onRemove(entry) } } else null,
                         onResolve = { accountModel.resolveFavorite(entry.card.id) },
                         releaseText = state.reservationReleaseTexts[entry.card.id].orEmpty(),
                     )
@@ -321,7 +333,7 @@ private fun AccountLibraryCell(
     favoriteBusy: Boolean,
     modifier: Modifier,
     onOpen: () -> Unit,
-    onRemove: () -> Unit,
+    onRemove: (() -> Unit)?,
     onResolve: () -> Unit,
     releaseText: String = "",
 ) {
@@ -376,8 +388,8 @@ private fun AccountLibraryCell(
             fontSize = 13.sp,
             lineHeight = 18.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+            maxLines = 1,
+            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
         )
         if (reservationCaption != null) {
             Surface(
@@ -390,12 +402,11 @@ private fun AccountLibraryCell(
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp).basicMarquee(iterations = Int.MAX_VALUE),
                 )
             }
         }
-        if (section == AccountSection.FAVORITES) {
+        if (section == AccountSection.FAVORITES && onRemove != null) {
             if (favoriteBusy) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentInk)
             } else if (uncertain) {

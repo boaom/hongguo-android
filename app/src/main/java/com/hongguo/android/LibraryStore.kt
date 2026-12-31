@@ -77,15 +77,46 @@ class LibraryStore internal constructor(
     fun clearFavorites() = change(LibraryCodec::clearFavorites)
     fun refreshCard(card: DramaCard) = change { LibraryCodec.refreshCard(it, card) }
 
+    /** Backups must never use a signed-in profile's history or the combined display list. */
+    internal fun deviceForBackup(): LibrarySnapshot = synchronized(LOCK) {
+        check(snapshotKey == SNAPSHOT_KEY)
+        if (!loaded) reloadLocked()
+        mutableState.value.also { check(it.storageError == null) }
+    }
+
+    internal fun restoreMissing(incoming: LibrarySnapshot): Pair<Int, Int> = synchronized(LOCK) {
+        val current = deviceForBackup()
+        val next = current.addMissingFrom(incoming)
+        if (next != current) {
+            val json = LibraryCodec.encodeNormalized(next)
+            LibraryCodec.decodeChecked(json) // Ensure the merged file is still within the reader's limits.
+            check(preferences.edit().putString(snapshotKey, json).commit())
+            mutableState.value = next
+        }
+        (next.favorites.size - current.favorites.size) to (next.history.size - current.history.size)
+    }
+
     private fun change(transform: (LibrarySnapshot) -> LibrarySnapshot) {
         synchronized(LOCK) {
             if (!loaded) reloadLocked()
             val current = mutableState.value
             if (current.storageError != null) return
-            val next = transform(current)
+            var next = transform(current)
             if (next == current) return
+            // Preserve checkpoints and favorites ahead of optional marks when approaching the reader's limit.
+            var json = LibraryCodec.encodeNormalized(next)
+            while (json.length > LibraryCodec.MAX_JSON_CHARS && next.history.any { it.previousEpisodeIds.isNotEmpty() }) {
+                next = next.copy(history = next.history.map {
+                    it.copy(previousEpisodeIds = it.previousEpisodeIds.take(it.previousEpisodeIds.size / 2))
+                })
+                json = LibraryCodec.encodeNormalized(next)
+            }
+            if (json.length > LibraryCodec.MAX_JSON_CHARS) {
+                mutableState.value = current.copy(storageError = "本机片单过大，原数据已保留。请稍后重试读取。")
+                return
+            }
             // One preference value commits both lists together; apply updates its memory synchronously.
-            preferences.edit().putString(snapshotKey, LibraryCodec.encodeNormalized(next)).apply()
+            preferences.edit().putString(snapshotKey, json).apply()
             mutableState.value = next
         }
     }
